@@ -1,6 +1,7 @@
 package outputs
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -11,8 +12,14 @@ import (
 
 func TestURLOutput_SendsBearerToken(t *testing.T) {
 	var authorization string
+	var body struct {
+		Title string `json:"title"`
+	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		authorization = r.Header.Get("Authorization")
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode body: %v", err)
+		}
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	t.Cleanup(server.Close)
@@ -31,6 +38,9 @@ func TestURLOutput_SendsBearerToken(t *testing.T) {
 
 	if authorization != "Bearer secret" {
 		t.Errorf("Authorization header = %q, want %q", authorization, "Bearer secret")
+	}
+	if body.Title != "Test" {
+		t.Errorf("body title = %q, want %q", body.Title, "Test")
 	}
 }
 

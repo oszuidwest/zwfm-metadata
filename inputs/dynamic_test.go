@@ -72,3 +72,13 @@ func TestNewDynamicInputRejectsExpirationOverflow(t *testing.T) {
 		t.Fatalf("NewDynamicInput() error = %v", err)
 	}
 }
+
+func TestDynamicInputRejectsWrongSecret(t *testing.T) {
+	input, err := NewDynamicInput("test", config.DynamicInputConfig{Secret: "secret"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := input.UpdateMetadata(&core.MetadataRequest{Title: "Title", Secret: "wrong"}); err == nil || input.GetMetadata() != nil {
+		t.Fatalf("UpdateMetadata() error = %v, metadata = %v, want a rejected update", err, input.GetMetadata())
+	}
+}

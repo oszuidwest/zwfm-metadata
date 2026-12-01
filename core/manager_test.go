@@ -134,57 +134,12 @@ func (f *artistDependentFilter) Decide(st *StructuredText) FilterAction {
 
 type capturingFilter struct {
 	captured *StructuredText
-	mu       sync.Mutex
 }
 
 func (f *capturingFilter) Decide(st *StructuredText) FilterAction {
 	captured := *st
-	f.mu.Lock()
 	f.captured = &captured
-	f.mu.Unlock()
 	return FilterPass
-}
-
-func (f *capturingFilter) getCaptured() *StructuredText {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.captured
-}
-
-type contextAwareFilter struct {
-	expectedInputName string
-	expectedInputType string
-	expectedPrefix    string
-	expectedSuffix    string
-	contextMatched    bool
-	mu                sync.Mutex
-}
-
-func newContextAwareFilter(inputName, inputType, prefix, suffix string) *contextAwareFilter {
-	return &contextAwareFilter{
-		expectedInputName: inputName,
-		expectedInputType: inputType,
-		expectedPrefix:    prefix,
-		expectedSuffix:    suffix,
-	}
-}
-
-func (f *contextAwareFilter) Decide(st *StructuredText) FilterAction {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	f.contextMatched = st.InputName == f.expectedInputName &&
-		st.InputType == f.expectedInputType &&
-		st.Prefix == f.expectedPrefix &&
-		st.Suffix == f.expectedSuffix
-
-	return FilterPass
-}
-
-func (f *contextAwareFilter) wasContextMatched() bool {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.contextMatched
 }
 
 func testMetadata(artist, title string) *Metadata {
@@ -244,44 +199,39 @@ func TestAddOutputRejectsUnknownInput(t *testing.T) {
 	}
 }
 
-func TestFilterRejectsMetadata(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		input, output := setupTestRouter(t, 0, []Filter{newMockFilter(FilterReject)})
+func TestDelayedUpdatePreservedWhenNewMetadataFiltered(t *testing.T) {
+	tests := []struct {
+		name    string
+		filters []Filter
+		title   string
+	}{
+		{
+			name:    "rejected",
+			filters: []Filter{newPatternFilter("REJECT", FilterReject)},
+			title:   "REJECT this",
+		},
+		{
+			// Neither filter rejects on its own; together they clear both fields.
+			name:    "cumulatively cleared",
+			filters: []Filter{newPatternFilter("CLEAR", FilterClearArtist), &artistDependentFilter{}},
+			title:   "CLEAR me",
+		},
+	}
 
-		input.SetMetadata(testMetadata("Artist", "Title"))
-		expectNoSend(t, output, time.Second)
-	})
-}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				input, output := setupTestRouter(t, 1, tt.filters)
 
-func TestDelayedUpdatePreservedWhenNewMetadataRejected(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		rejectFilter := newPatternFilter("REJECT", FilterReject)
-		input, output := setupTestRouter(t, 1, []Filter{rejectFilter})
+				input.SetMetadata(testMetadata("Artist A", "Title A"))
+				synctest.Wait()
+				input.SetMetadata(testMetadata("Artist B", tt.title))
 
-		input.SetMetadata(testMetadata("Artist A", "Title A"))
-		synctest.Wait()
-		input.SetMetadata(testMetadata("Artist B", "REJECT this"))
-
-		expectSent(t, output, "Title A")
-		expectNoSend(t, output, time.Second)
-	})
-}
-
-func TestDelayedUpdatePreservedWhenNewMetadataCumulativelyCleared(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		filters := []Filter{
-			newPatternFilter("CLEAR", FilterClearArtist),
-			&artistDependentFilter{},
-		}
-		input, output := setupTestRouter(t, 1, filters)
-
-		input.SetMetadata(testMetadata("Artist A", "Title A"))
-		synctest.Wait()
-		input.SetMetadata(testMetadata("Artist B", "CLEAR me"))
-
-		expectSent(t, output, "Title A")
-		expectNoSend(t, output, time.Second)
-	})
+				expectSent(t, output, "Title A")
+				expectNoSend(t, output, time.Second)
+			})
+		})
+	}
 }
 
 func TestOutputUpdatesStayOrdered(t *testing.T) {
@@ -481,19 +431,6 @@ func TestFailedOutputUpdateCanBeRetried(t *testing.T) {
 	}
 }
 
-func TestCumulativeFieldClearingRejectsMetadata(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		filters := []Filter{
-			newMockFilter(FilterClearArtist),
-			newMockFilter(FilterClearTitle),
-		}
-		input, output := setupTestRouter(t, 0, filters)
-
-		input.SetMetadata(testMetadata("Artist", "Title"))
-		expectNoSend(t, output, time.Second)
-	})
-}
-
 func TestWouldFiltersReject(t *testing.T) {
 	tests := []struct {
 		name           string
@@ -564,31 +501,8 @@ func TestWouldFiltersReject(t *testing.T) {
 	}
 }
 
-func TestFilterContextMatchesExecution(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		router := NewMetadataRouter()
-		contextFilter := newContextAwareFilter("test-input", "url", "PREFIX:", ":SUFFIX")
-		input := newMockInput("test-input")
-		addInput(t, router, input, InputSpec{
-			Type:    "url",
-			Prefix:  "PREFIX:",
-			Suffix:  ":SUFFIX",
-			Filters: []Filter{contextFilter},
-		})
-
-		output := newMockOutput("test-output")
-		startRouter(t, router, output, OutputTiming{}, input)
-
-		input.SetMetadata(testMetadata("Artist", "Title"))
-		synctest.Wait()
-
-		if !contextFilter.wasContextMatched() {
-			t.Error("Filter context did not match expected values during pre-check")
-		}
-	})
-}
-
-func TestWouldFiltersRejectContextFields(t *testing.T) {
+// The pre-check and the executed update must give filters the same context.
+func TestFiltersSeeInputContext(t *testing.T) {
 	router := NewMetadataRouter()
 
 	captureFilter := &capturingFilter{}
@@ -598,29 +512,27 @@ func TestWouldFiltersRejectContextFields(t *testing.T) {
 		Suffix:  " World",
 		Filters: []Filter{captureFilter},
 	})
-
-	router.wouldFiltersReject("test-input", testMetadata("Artist", "Title"))
-
-	captured := captureFilter.getCaptured()
-	if captured == nil {
-		t.Fatal("Filter was not called")
+	metadata := testMetadata("Artist", "Title")
+	want := StructuredText{
+		Original:  metadata,
+		Prefix:    "Hello ",
+		Artist:    "Artist",
+		Separator: " - ",
+		Title:     "Title",
+		Suffix:    " World",
+		InputName: "test-input",
+		InputType: "dynamic",
 	}
 
-	checks := []struct {
-		field    string
-		got      string
-		expected string
-	}{
-		{"InputName", captured.InputName, "test-input"},
-		{"InputType", captured.InputType, "dynamic"},
-		{"Prefix", captured.Prefix, "Hello "},
-		{"Suffix", captured.Suffix, " World"},
+	router.wouldFiltersReject("test-input", metadata)
+	if captureFilter.captured == nil || *captureFilter.captured != want {
+		t.Errorf("pre-check filter saw %+v, want %+v", captureFilter.captured, want)
 	}
 
-	for _, check := range checks {
-		if check.got != check.expected {
-			t.Errorf("Expected %s %q, got %q", check.field, check.expected, check.got)
-		}
+	captureFilter.captured = nil
+	router.transformMetadataForOutput(&outputEntry{}, metadata, "test-input")
+	if captureFilter.captured == nil || *captureFilter.captured != want {
+		t.Errorf("update filter saw %+v, want %+v", captureFilter.captured, want)
 	}
 }
 
