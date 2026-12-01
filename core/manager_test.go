@@ -431,6 +431,25 @@ func TestFailedOutputUpdateCanBeRetried(t *testing.T) {
 	}
 }
 
+// emptyingFormatter clears the text, as RDS does with a title that is only an emoji.
+type emptyingFormatter struct{}
+
+func (emptyingFormatter) Format(st *StructuredText) { st.Artist, st.Title = "", "" }
+
+// The input-stage check runs no formatters, so text can still turn empty in executeUpdate.
+// The previous text must stay on air instead of being replaced with nothing.
+func TestFormatterEmptiedUpdateKeepsPreviousText(t *testing.T) {
+	router := NewMetadataRouter()
+	output := newMockOutput("output")
+	entry := &outputEntry{output: output, spec: OutputSpec{Formatters: []Formatter{emptyingFormatter{}}}}
+	entry.lastSent = "Artist - Song"
+
+	router.executeUpdate(output.GetName(), entry, "input", testMetadata("", "\U0001F3B5"), "test")
+	if len(output.sendChan) != 0 || entry.lastSent != "Artist - Song" {
+		t.Fatalf("empty text changed the output: sends=%d lastSent=%q", len(output.sendChan), entry.lastSent)
+	}
+}
+
 func TestWouldFiltersReject(t *testing.T) {
 	tests := []struct {
 		name           string
