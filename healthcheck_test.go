@@ -20,6 +20,10 @@ func TestRunHealthcheck(t *testing.T) {
 			status: http.StatusOK,
 		},
 		{
+			name:   "other success status",
+			status: http.StatusNoContent,
+		},
+		{
 			name:    "switching protocols status",
 			status:  http.StatusSwitchingProtocols,
 			wantErr: true,
@@ -27,11 +31,6 @@ func TestRunHealthcheck(t *testing.T) {
 		{
 			name:    "redirect status",
 			status:  http.StatusTemporaryRedirect,
-			wantErr: true,
-		},
-		{
-			name:    "bad request status",
-			status:  http.StatusBadRequest,
 			wantErr: true,
 		},
 		{

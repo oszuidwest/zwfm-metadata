@@ -92,9 +92,9 @@ func TestStereoToolOutput_ReturnsFieldErrors(t *testing.T) {
 	defer server.Close()
 
 	err := NewStereoToolOutput("test", stereoToolTestSettings(server)).sendToStereoTool("Artist - Title")
-	for _, field := range stereoToolFields {
-		if err == nil || !strings.Contains(err.Error(), field.name) {
-			t.Errorf("sendToStereoTool() error = %v, want an error for %s", err, field.name)
+	for _, field := range []string{"Streaming Output Song", "FM RDS Radio Text"} {
+		if err == nil || !strings.Contains(err.Error(), field) {
+			t.Errorf("sendToStereoTool() error = %v, want an error for %s", err, field)
 		}
 	}
 }

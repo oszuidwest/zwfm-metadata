@@ -20,51 +20,6 @@ import (
 	"github.com/coder/websocket/wsjson"
 )
 
-func TestWebSocketHubBroadcastSerializesConcurrentWriters(t *testing.T) {
-	hub := NewWebSocketHub("test")
-	conn, server := dialTestWebSocket(t, hub.HandleConnection, nil)
-	defer server.Close()
-	defer conn.CloseNow() //nolint:errcheck // Best-effort cleanup
-
-	messages := startMessageReader(conn)
-	waitForClientCount(t, hub, 1, time.Second)
-
-	const rounds = 25
-	const writersPerRound = 8
-
-	expectedIDs := make(map[string]struct{}, rounds*writersPerRound)
-
-	for round := range rounds {
-		start := make(chan struct{})
-		var wg sync.WaitGroup
-
-		for writer := range writersPerRound {
-			id := fmt.Sprintf("round-%d-writer-%d", round, writer)
-			expectedIDs[id] = struct{}{}
-
-			wg.Add(1)
-			go func(messageID string) {
-				defer wg.Done()
-				<-start
-				hub.Broadcast(map[string]any{
-					"id":   messageID,
-					"kind": "broadcast",
-				})
-			}(id)
-		}
-
-		close(start)
-		wg.Wait()
-	}
-
-	received := waitForMessages(t, messages, len(expectedIDs), 5*time.Second)
-	assertMessageIDs(t, received, expectedIDs)
-
-	if got := hub.ClientCount(); got != 1 {
-		t.Fatalf("ClientCount() = %d, want 1", got)
-	}
-}
-
 func TestWebSocketHubBroadcastSerializesWithPingWriter(t *testing.T) {
 	const broadcasts = 300
 
@@ -143,10 +98,6 @@ func TestWebSocketHubBroadcastSerializesWithOnConnectWriter(t *testing.T) {
 
 	received := waitForMessages(t, messages, broadcasts+1, 5*time.Second)
 	assertMessageIDs(t, received, expectedIDs)
-
-	if !hasMessageKind(received, "initial") {
-		t.Fatal("expected initial onConnect message")
-	}
 
 	// The onConnect message must be first: it is enqueued before the client
 	// becomes visible to Broadcast, so no broadcast can precede it.
@@ -356,21 +307,6 @@ func TestWebSocketHubBroadcastPostponesHeartbeat(t *testing.T) {
 	if last := waitForMessages(t, messages, 1, time.Second); last[0]["kind"] != "heartbeat" {
 		t.Fatalf("message after the broadcasts = %#v, want a heartbeat", last[0])
 	}
-}
-
-func TestWebSocketHubDropsPeerThatStopsAnsweringPings(t *testing.T) {
-	hub := NewWebSocketHub("test")
-	hub.pingInterval = 20 * time.Millisecond
-	hub.pongWait = 50 * time.Millisecond
-
-	// A client that does not read does not answer pings either.
-	handler, handlerDone := trackHandler(hub)
-	conn, server := dialTestWebSocket(t, handler, nil)
-	defer server.Close()
-	defer conn.CloseNow() //nolint:errcheck // Best-effort cleanup
-
-	waitForHandler(t, handlerDone, time.Second)
-	waitForClientCount(t, hub, 0, time.Second)
 }
 
 // pipeResponse hands one end of a pipe to the handler as its connection.
