@@ -4,6 +4,7 @@ package web
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -71,7 +72,7 @@ func (s *Server) Start(ctx context.Context) error {
 	for path, a := range s.assets {
 		mux.HandleFunc("GET "+path, serveAsset(a))
 	}
-	mux.HandleFunc("GET /{$}", s.dashboardHandler)
+	mux.HandleFunc("GET /{$}", serveAsset(asset{data: s.dashboardPage, contentType: "text/html; charset=utf-8"}))
 	mux.HandleFunc("GET /input/dynamic", s.dynamicInputHandler)
 	mux.HandleFunc("GET /ws/dashboard", s.dashboardHub.HandleConnection)
 
@@ -167,22 +168,16 @@ func (s *Server) dynamicInputHandler(w http.ResponseWriter, req *http.Request) {
 	}
 }
 
-func (s *Server) dashboardHandler(w http.ResponseWriter, _ *http.Request) {
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-
-	if _, err := w.Write(s.dashboardPage); err != nil {
-		slog.Error("Failed to write dashboard HTML response", "error", err)
-	}
-}
-
+// serveAsset lets browsers keep a copy but check it on every visit. ServeContent answers
+// 304 while the copy is current.
 func serveAsset(a asset) http.HandlerFunc {
-	return func(w http.ResponseWriter, _ *http.Request) {
+	etag := fmt.Sprintf(`"%x"`, sha256.Sum256(a.data))
+	return func(w http.ResponseWriter, req *http.Request) {
 		w.Header().Set("Content-Type", a.contentType)
 		w.Header().Set("Cache-Control", cacheControlNoCache)
+		w.Header().Set("ETag", etag)
 
-		if _, err := w.Write(a.data); err != nil {
-			slog.Warn("Failed to write asset response", "content_type", a.contentType, "error", err)
-		}
+		http.ServeContent(w, req, "", time.Time{}, bytes.NewReader(a.data))
 	}
 }
 
