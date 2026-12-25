@@ -623,6 +623,81 @@ func TestChangeOfRetriedInputReplacesRetry(t *testing.T) {
 	}
 }
 
+// An input can publish the text that is being sent once more. That is a new update with its own
+// delay, also when the send fails.
+func TestRepublishedTextIsNotReplacedByRetry(t *testing.T) {
+	tests := []struct {
+		name    string
+		ttl     time.Duration // of the first update
+		between string        // published at 6 seconds
+	}{
+		{name: "after another text", ttl: time.Hour, between: "Other Song"},
+		{name: "after it expired", ttl: 6 * time.Second},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				input, output := setupTestRouter(t, delaySeconds, nil)
+				start := time.Now()
+				var sends []time.Duration
+				output.beforeSend = func(*StructuredText) error {
+					sends = append(sends, time.Since(start))
+					if len(sends) > 1 {
+						return nil
+					}
+					time.Sleep(3 * time.Second)
+					return errors.New("destination unavailable")
+				}
+
+				input.SetMetadata(expiringIn("Song", tt.ttl))
+				synctest.Sleep(6 * time.Second)
+				if tt.between != "" {
+					input.SetMetadata(testMetadata("", tt.between))
+				}
+				synctest.Sleep(time.Second)
+				last := expiringIn("Song", time.Hour)
+				input.SetMetadata(last)
+
+				st, ok := output.waitForSend(time.Minute)
+				if want := []time.Duration{5 * time.Second, 12 * time.Second}; !ok || !slices.Equal(sends, want) {
+					t.Fatalf("sends at %v, want %v", sends, want)
+				}
+				if st.Original != last {
+					t.Fatalf("sent the metadata of %v, want that of the last update", st.Original.UpdatedAt)
+				}
+			})
+		})
+	}
+}
+
+// Rejected metadata hides the change of the fallback until it expires, during the failing send
+// of the old text. The expiration checker then queues the new text.
+func TestHiddenChangeOfFallbackIsNotReplacedByRetry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		router, primary, fallback := newFallbackRouter(
+			t, rejectJingles(), expiringMetadata("Song"), testMetadata("", "Old Station Name"))
+		output := newMockOutput("output")
+		output.beforeSend = func(st *StructuredText) error {
+			if st.Title == "Old Station Name" {
+				time.Sleep(4 * time.Second)
+				return errors.New("destination unavailable")
+			}
+			return nil
+		}
+		startRouter(t, router, output, OutputTiming{Delay: delaySeconds}, primary, fallback)
+		expectSent(t, output, "Song")
+
+		synctest.Sleep(trackLength - 2*time.Second) // the old text waits for its delay
+		primary.SetMetadata(expiringIn("JINGLE", 4*time.Second))
+		synctest.Wait()
+		fallback.SetMetadata(testMetadata("", "New Station Name"))
+
+		expectNoSend(t, output, (4+delaySeconds)*time.Second)
+		expectSent(t, output, "New Station Name")
+	})
+}
+
 // The retry ended with its input. When that input returns, its text is still missing, also
 // while a higher input holds rejected metadata.
 func TestReturningInputIsSentAfterItsRetryEnded(t *testing.T) {

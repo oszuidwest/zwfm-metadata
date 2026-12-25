@@ -11,6 +11,9 @@ import (
 	"time"
 )
 
+// fallbackReason marks an update that the expiration checker queued.
+const fallbackReason = "expiration_fallback"
+
 // maxRetryWait caps the wait between attempts to deliver an update that failed.
 const maxRetryWait = 30 * time.Second
 
@@ -470,7 +473,7 @@ func (mr *MetadataRouter) scheduleFallbackUpdate(
 		return
 	}
 
-	mr.schedule(outputName, entry, inputName, metadata, "expiration_fallback")
+	mr.schedule(outputName, entry, inputName, metadata, fallbackReason)
 }
 
 // schedule replaces the pending update. The caller must hold mr.mu for writing.
@@ -554,7 +557,8 @@ func (mr *MetadataRouter) claim(
 	case mr.retryLapsed(update):
 		return "", false
 	case !st.HasContent():
-		// This can have replaced a retry. The fallback from this input then corrects the text.
+		// This can have replaced a retry. The old text then stays until this input sends
+		// something new, or is no longer available and the fallback runs.
 		if entry.unsettled != "" {
 			entry.currentInput = update.inputName
 		}
@@ -578,7 +582,8 @@ func (mr *MetadataRouter) scheduleRetry(outputName string, entry *outputEntry, f
 	entry.currentInput = failed.inputName
 
 	// The expiration checker can have queued the same fallback again during a slow send.
-	newer := entry.pending != nil && (entry.pending.inputName != failed.inputName ||
+	newer := entry.pending != nil && (entry.pending.reason != fallbackReason ||
+		entry.pending.inputName != failed.inputName ||
 		!entry.pending.metadata.sameContent(failed.metadata))
 	if mr.stopped || newer {
 		return
