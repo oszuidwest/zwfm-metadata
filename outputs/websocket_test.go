@@ -44,9 +44,12 @@ func TestWebSocketOutputSendsUnmappedHeartbeat(t *testing.T) {
 
 		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 		defer cancel()
-		_, msg, err := conn.Read(ctx)
+		msgType, msg, err := conn.Read(ctx)
 		if err != nil {
 			t.Fatal(err)
+		}
+		if msgType != websocket.MessageText {
+			t.Errorf("message type = %v, want text", msgType)
 		}
 		if got := string(msg); got != `{"type":"heartbeat"}` {
 			t.Errorf("message = %s, want {\"type\":\"heartbeat\"}", got)
