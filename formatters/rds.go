@@ -218,27 +218,24 @@ func filterVisibleText(text string) string {
 		case r == '\n', r == '\r', r == '\t':
 			b.WriteByte(' ')
 		case r > 127:
-			b.WriteString(transliterateToASCII(r))
+			writeASCII(&b, r)
 		}
 	}
 	return strings.TrimSpace(b.String())
 }
 
-// transliterateToASCII returns the ASCII spelling of r, or an empty string when it has
-// none. NFD splits an accented letter, and only the base letter has a mapping.
-func transliterateToASCII(r rune) string {
+// writeASCII writes the ASCII spelling of r, or nothing when it has none. NFD splits an
+// accented letter, and only the base letter has a mapping.
+func writeASCII(b *strings.Builder, r rune) {
 	if mapped, ok := multiCharMappings[r]; ok {
-		return mapped
+		b.WriteString(mapped)
+		return
 	}
-	return strings.Map(mapNonASCIIToASCII, norm.NFD.String(string(r)))
-}
-
-func mapNonASCIIToASCII(r rune) rune {
-	if r <= 127 {
-		return r
+	for _, c := range norm.NFD.String(string(r)) {
+		if c <= 127 {
+			b.WriteRune(c)
+		} else if mapped, ok := nonASCIIToASCII[c]; ok {
+			b.WriteRune(mapped)
+		}
 	}
-	if mapped, ok := nonASCIIToASCII[r]; ok {
-		return mapped
-	}
-	return -1
 }
