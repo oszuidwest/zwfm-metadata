@@ -75,6 +75,8 @@ The dashboard WebSocket payload no longer includes the redundant top-level `acti
 - Count outputs with a non-empty `currentInput` to replace `activeFlows`.
 - Test `status == "available"` to replace an input's `available` property.
 
+A client that received nothing for 10 seconds now gets `{"type":"heartbeat"}`. Custom clients should ignore that message, or use it to detect a dead connection.
+
 Each output now includes `fallbackDelay` next to `delay`. In Go, `core.OutputStatus` replaces the former `web.OutputStatus` and embeds `core.OutputTiming`.
 
 ## Go API changes

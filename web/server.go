@@ -20,6 +20,9 @@ import (
 const (
 	cacheControlNoCache = "public, max-age=0, must-revalidate"
 	shutdownTimeout     = 15 * time.Second
+
+	// dashboardHeartbeat must stay well below silenceTimeout in dashboard.js.
+	dashboardHeartbeat = 10 * time.Second
 )
 
 type metadataUpdater interface {
@@ -56,9 +59,8 @@ func NewServer(port int, router *core.MetadataRouter, stationName, brandColor st
 		assets:        assets,
 	}
 
-	s.dashboardHub.SetOnConnect(func() any {
-		return s.getDashboardData()
-	})
+	s.dashboardHub.SetOnConnect(s.getDashboardData)
+	s.dashboardHub.SetHeartbeat(dashboardHeartbeat, []byte(`{"type":"heartbeat"}`))
 
 	return s, nil
 }
