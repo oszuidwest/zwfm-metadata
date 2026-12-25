@@ -43,6 +43,7 @@ var multiCharMappings = map[rune]string{
 	'ǅ': "Dz", 'ǆ': "dz", 'Ǆ': "DZ",
 }
 
+// nonASCIIToASCII maps characters that NFD does not split into a base letter and marks.
 var nonASCIIToASCII = map[rune]rune{
 	// Punctuation
 	'‘': '\'', '’': '\'', '‚': '\'', '‛': '\'',
@@ -51,42 +52,19 @@ var nonASCIIToASCII = map[rune]rune{
 	// Spaces
 	'\u00a0': ' ', '\u2002': ' ', '\u2003': ' ', '\u2009': ' ', '\u200a': ' ', '\u202f': ' ',
 	// Nordic/Scandinavian
-	'ø': 'o', 'Ø': 'O', 'å': 'a', 'Å': 'A',
+	'ø': 'o', 'Ø': 'O',
 	// Icelandic
 	'ð': 'd', 'Ð': 'D',
 	// Slavic/Vietnamese
 	'ł': 'l', 'Ł': 'L', 'đ': 'd', 'Đ': 'D', 'ħ': 'h', 'Ħ': 'H',
 	// Turkish
-	'ı': 'i', 'İ': 'I', 'ş': 's', 'Ş': 'S', 'ğ': 'g', 'Ğ': 'G',
+	'ı': 'i',
 	// Catalan
 	'ŀ': 'l', 'Ŀ': 'L',
-	// Welsh
-	'ŵ': 'w', 'Ŵ': 'W', 'ŷ': 'y', 'Ŷ': 'Y',
-	// Romanian/Latvian
-	'ț': 't', 'Ț': 'T', 'ș': 's', 'Ș': 'S',
-	'ģ': 'g', 'Ģ': 'G', 'ķ': 'k', 'Ķ': 'K',
-	'ļ': 'l', 'Ļ': 'L', 'ņ': 'n', 'Ņ': 'N', 'ŗ': 'r', 'Ŗ': 'R',
-	// Czech/Slovak
-	'ď': 'd', 'Ď': 'D', 'ť': 't', 'Ť': 'T',
-	'ň': 'n', 'Ň': 'N', 'ř': 'r', 'Ř': 'R', 'ů': 'u', 'Ů': 'U',
-	// Estonian
-	'õ': 'o', 'Õ': 'O',
-	// Hungarian
-	'ő': 'o', 'Ő': 'O', 'ű': 'u', 'Ű': 'U',
 	// Sami
 	'ŋ': 'n', 'Ŋ': 'N', 'ŧ': 't', 'Ŧ': 'T',
-	// Esperanto
-	'ĉ': 'c', 'Ĉ': 'C', 'ĝ': 'g', 'Ĝ': 'G',
-	'ĥ': 'h', 'Ĥ': 'H', 'ĵ': 'j', 'Ĵ': 'J',
-	'ŝ': 's', 'Ŝ': 'S', 'ŭ': 'u', 'Ŭ': 'U',
-	// Spanish/Basque
-	'ñ': 'n', 'Ñ': 'N',
 	// Additional stroke variants
 	'ƀ': 'b', 'Ƀ': 'B', 'ɉ': 'j', 'Ɉ': 'J', 'ƶ': 'z', 'Ƶ': 'Z',
-	// Latin Extended Additional
-	'ḃ': 'b', 'Ḃ': 'B', 'ḋ': 'd', 'Ḋ': 'D',
-	'ḟ': 'f', 'Ḟ': 'F', 'ṁ': 'm', 'Ṁ': 'M',
-	'ṗ': 'p', 'Ṗ': 'P', 'ṡ': 's', 'Ṡ': 'S', 'ṫ': 't', 'Ṫ': 'T',
 }
 
 // RDSFormatter formats metadata for RDS RadioText display with 64-character limit.
@@ -229,38 +207,25 @@ func extractText(n *html.Node) string {
 	return result.String()
 }
 
-// filterVisibleText keeps printable ASCII and rdsCharset, turning line breaks and tabs
-// into spaces.
+// filterVisibleText keeps printable ASCII and rdsCharset, turns line breaks and tabs into
+// spaces, and transliterates the rest per character.
 func filterVisibleText(text string) string {
-	visible := strings.Map(func(r rune) rune {
-		switch {
-		case r >= 32 && r <= 126, strings.ContainsRune(rdsCharset, r):
-			return r
-		case r == '\n', r == '\r', r == '\t':
-			return ' '
-		default:
-			return -1
-		}
-	}, toRDSCharset(text))
-
-	return strings.TrimSpace(visible)
-}
-
-// toRDSCharset keeps what rdsCharset holds and transliterates the rest per character.
-func toRDSCharset(text string) string {
 	var b strings.Builder
 	for _, r := range norm.NFC.String(text) {
-		if r <= 127 || strings.ContainsRune(rdsCharset, r) {
+		switch {
+		case r >= 32 && r <= 126, strings.ContainsRune(rdsCharset, r):
 			b.WriteRune(r)
-		} else {
+		case r == '\n', r == '\r', r == '\t':
+			b.WriteByte(' ')
+		case r > 127:
 			b.WriteString(transliterateToASCII(r))
 		}
 	}
-	return b.String()
+	return strings.TrimSpace(b.String())
 }
 
 // transliterateToASCII returns the ASCII spelling of r, or an empty string when it has
-// none. Combining marks have no mapping, so an accented letter leaves its base letter.
+// none. NFD splits an accented letter, and only the base letter has a mapping.
 func transliterateToASCII(r rune) string {
 	if mapped, ok := multiCharMappings[r]; ok {
 		return mapped
