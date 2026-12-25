@@ -82,8 +82,8 @@ func TestIdleDashboardGetsHeartbeatWellWithinSilenceTimeout(t *testing.T) {
 			t.Fatalf("read next message: %v", err)
 		}
 		// The page may miss one heartbeat without dropping the connection.
-		if idle := time.Since(start); idle > silenceTimeout/2 || !bytes.Contains(frame[:n], []byte(`{"type":"heartbeat"}`)) {
-			t.Fatalf("message after %v = %q, want a heartbeat within %v", idle, frame[:n], silenceTimeout/2)
+		if idle := time.Since(start); idle >= silenceTimeout/2 || !bytes.Contains(frame[:n], []byte(`{"type":"heartbeat"}`)) {
+			t.Fatalf("message after %v = %q, want a heartbeat in less than %v", idle, frame[:n], silenceTimeout/2)
 		}
 	})
 }

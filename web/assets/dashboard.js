@@ -126,10 +126,7 @@ function establishWebSocketConnection() {
 
     ws.onmessage = (event) => {
         restartSilenceTimer();
-        const data = JSON.parse(event.data);
-        if (data.type !== 'heartbeat') {
-            processDashboardUpdate(data);
-        }
+        processDashboardUpdate(JSON.parse(event.data));
     };
 
     ws.onclose = handleDisconnect;
@@ -444,7 +441,7 @@ function updateOutputCards(outputs) {
 }
 
 function processDashboardUpdate(data) {
-    if (!data) {
+    if (!data || data.type === 'heartbeat') {
         return;
     }
 
