@@ -234,22 +234,6 @@ func TestDelayedUpdatePreservedWhenNewMetadataFiltered(t *testing.T) {
 	}
 }
 
-func TestOutputUpdatesStayOrdered(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		input, output := setupTestRouter(t, 0, nil)
-		started, release := blockSend(t, output, "old")
-
-		input.SetMetadata(testMetadata("", "old"))
-		<-started
-		input.SetMetadata(testMetadata("", "current"))
-		expectNoSend(t, output, time.Second)
-
-		release()
-		expectSent(t, output, "old")
-		expectSent(t, output, "current")
-	})
-}
-
 func TestBlockedOutputDoesNotDelayOtherOutputs(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		router := NewMetadataRouter()
@@ -274,6 +258,7 @@ func TestBlockedOutputDoesNotDelayOtherOutputs(t *testing.T) {
 
 		input.SetMetadata(testMetadata("", "second"))
 		expectSent(t, fast, "second")
+		expectNoSend(t, blocked, time.Second)
 
 		release()
 		expectSent(t, blocked, "first")

@@ -7,11 +7,7 @@ import (
 )
 
 func TestParseJSONSettingsRejectsUnknownFields(t *testing.T) {
-	type settings struct {
-		Delay int `json:"delay"`
-	}
-
-	_, err := ParseJSONSettings[settings](json.RawMessage(`{"dealy":12}`))
+	_, err := ParseJSONSettings[struct{}](json.RawMessage(`{"dealy":12}`))
 	if err == nil || !strings.Contains(err.Error(), `unknown field "dealy"`) {
 		t.Fatalf("ParseJSONSettings() error = %v, want unknown field \"dealy\"", err)
 	}
