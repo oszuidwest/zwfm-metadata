@@ -337,8 +337,8 @@ function buildInputCard(input, prevInput) {
     return card;
 }
 
-// Rebuilds only the cards whose data changed. The others stay in the page
-// untouched, which keeps their layout and any text selected in them.
+// Rebuilds only the cards whose data changed. The others keep their layout and
+// any text selected in them.
 function updateCards(containerId, items, buildCard) {
     const rendered = renderedCards[containerId];
     const cards = items.map((item) => {
@@ -353,8 +353,8 @@ function updateCards(containerId, items, buildCard) {
         return card;
     });
 
-    // The list itself only changes on the first message and after a restart
-    // with another config.
+    // Refilling detaches every card, so only do it when the list itself changed:
+    // on the first message and after a restart with another config.
     const container = document.getElementById(containerId);
     const shown = container.children;
     if (
