@@ -486,7 +486,12 @@ func TestNewerUpdateReplacesRetry(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				input, output := setupTestRouter(t, delaySeconds, nil)
+				router := NewMetadataRouter()
+				primary, fallback := newMockInput("primary"), newMockInput("fallback")
+				fallback.SetMetadata(testMetadata("", "old"))
+				addInput(t, router, primary, InputSpec{})
+				addInput(t, router, fallback, InputSpec{})
+				output := newMockOutput("output")
 				output.beforeSend = func(st *StructuredText) {
 					output.sendErr = nil
 					if st.Title == "old" {
@@ -495,9 +500,12 @@ func TestNewerUpdateReplacesRetry(t *testing.T) {
 					}
 				}
 
-				input.SetMetadata(testMetadata("", "old"))
+				startRouter(t, router, output, OutputTiming{Delay: delaySeconds}, primary, fallback)
+
 				synctest.Sleep(delaySeconds*time.Second + tt.after)
-				input.SetMetadata(testMetadata("", "new"))
+				primary.SetMetadata(testMetadata("", "new"))
+				synctest.Wait()
+				fallback.SetMetadata(testMetadata("", "change of the failed input"))
 
 				expectNoSend(t, output, delaySeconds*time.Second-time.Millisecond)
 				expectSent(t, output, "new")
@@ -667,6 +675,44 @@ func TestChangeOfRetriedInputReplacesRetry(t *testing.T) {
 					return
 				}
 				expectSent(t, output, tt.want)
+			})
+		})
+	}
+}
+
+// The retry ended with its input. When that input returns, its text is still missing, also
+// while a higher input holds rejected metadata.
+func TestReturningInputIsSentAfterItsRetryEnded(t *testing.T) {
+	tests := []struct {
+		name   string
+		jingle time.Duration // when the higher input gets its rejected metadata
+	}{
+		{name: "higher input available all along", jingle: time.Minute},
+		{name: "no input available for a moment", jingle: trackLength + 10*time.Second},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				router := NewMetadataRouter()
+				primary, fallback := newMockInput("primary"), newMockInput("fallback")
+				primary.SetMetadata(testMetadata("", "Song"))
+				fallback.SetMetadata(expiringMetadata("Show"))
+				addInput(t, router, primary, rejectJingles())
+				addInput(t, router, fallback, InputSpec{})
+				output := newMockOutput("output")
+				startRouter(t, router, output, OutputTiming{Delay: delaySeconds}, primary, fallback)
+				expectSent(t, output, "Song")
+
+				failFor(output, trackLength)
+				primary.SetMetadata(testMetadata("", "")) // the output switches to the show
+				synctest.Sleep(tt.jingle)
+				primary.SetMetadata(testMetadata("", "JINGLE"))
+				synctest.Sleep(trackLength + time.Minute - tt.jingle)
+				fallback.SetMetadata(testMetadata("", "Show"))
+
+				expectSent(t, output, "Show")
+				expectNoSend(t, output, time.Minute)
 			})
 		})
 	}

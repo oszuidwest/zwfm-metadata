@@ -87,9 +87,9 @@ type outputUpdate struct {
 type outputEntry struct {
 	output       Output
 	spec         OutputSpec
-	lastSent     string // empty when the text at the destination is unknown
+	lastSent     string // empty before the first send and after a failed one
 	currentInput string
-	sendingInput string // input of the update being sent, empty when idle
+	unsettled    string // input whose text is being sent or failed to arrive, else empty
 	pending      *outputUpdate
 	wake         chan struct{}
 }
@@ -356,7 +356,7 @@ func (mr *MetadataRouter) scheduleInputChangeUpdates(inputName string, metadata 
 			continue
 		}
 
-		// While a higher input holds rejected metadata, a failed update of this one can still be waiting.
+		// A text that failed to arrive is corrected even while a higher input holds rejected metadata.
 		highestPriorityInput, _ := mr.findHighestPriorityInput(entry)
 		if inputName != highestPriorityInput && !entry.corrects(inputName) {
 			continue
@@ -443,19 +443,10 @@ func (mr *MetadataRouter) checkForExpirations() {
 	}
 }
 
-// unconfirmed reports whether the latest send failed. The destination can then show either
-// text. Before the first send there is nothing to correct.
-func (entry *outputEntry) unconfirmed() bool {
-	return entry.lastSent == "" && entry.currentInput != ""
-}
-
-// corrects reports whether new metadata of inputName replaces an update that failed, or that
-// is still being sent and can fail.
+// corrects reports whether new metadata of inputName replaces a text of that input that
+// failed to arrive, or that is still being sent and can fail.
 func (entry *outputEntry) corrects(inputName string) bool {
-	if entry.pending == nil {
-		return inputName == entry.sendingInput
-	}
-	return inputName == entry.pending.inputName && (entry.unconfirmed() || inputName == entry.sendingInput)
+	return entry.unsettled == inputName && (entry.pending == nil || entry.pending.inputName == inputName)
 }
 
 func (mr *MetadataRouter) retryLapsed(update *outputUpdate) bool {
@@ -546,29 +537,24 @@ func (mr *MetadataRouter) runOutputWorker(ctx context.Context, outputName string
 			continue
 		}
 		entry.pending = nil
-		if mr.retryLapsed(pending) {
-			mr.mu.Unlock()
-			continue
-		}
-		entry.sendingInput = pending.inputName
+		lapsed := mr.retryLapsed(pending)
 		mr.mu.Unlock()
 
-		ok := mr.executeUpdate(outputName, entry, pending.inputName, pending.metadata, pending.reason)
-
-		mr.mu.Lock()
-		entry.sendingInput = ""
-		if !ok {
-			entry.lastSent = "" // the destination may have processed the update anyway
-			entry.currentInput = pending.inputName
+		if !lapsed && !mr.executeUpdate(outputName, entry, pending.inputName, pending.metadata, pending.reason) {
 			mr.scheduleRetry(outputName, entry, pending)
 		}
-		mr.mu.Unlock()
 	}
 }
 
 // scheduleRetry queues a failed update again, unless a newer one is pending. The wait
-// doubles from one second to maxRetryWait. The caller must hold mr.mu for writing.
+// doubles from one second to maxRetryWait.
 func (mr *MetadataRouter) scheduleRetry(outputName string, entry *outputEntry, failed *outputUpdate) {
+	mr.mu.Lock()
+	defer mr.mu.Unlock()
+
+	entry.lastSent = "" // the destination may have processed the update anyway
+	entry.currentInput = failed.inputName
+
 	// The expiration checker can have queued the same fallback again during a slow send.
 	if mr.stopped || (entry.pending != nil && entry.pending.metadata != failed.metadata) {
 		return
@@ -667,7 +653,7 @@ func (mr *MetadataRouter) executeUpdate(
 	mr.mu.Lock()
 	if !st.HasContent() {
 		// This can have replaced a retry. The fallback from this input then corrects the text.
-		if entry.unconfirmed() {
+		if entry.unsettled != "" {
 			entry.currentInput = inputName
 		}
 		mr.mu.Unlock()
@@ -678,6 +664,7 @@ func (mr *MetadataRouter) executeUpdate(
 		mr.mu.Unlock()
 		return true
 	}
+	entry.unsettled = inputName
 	mr.mu.Unlock()
 
 	slog.Debug("Executing update for output",
@@ -694,6 +681,7 @@ func (mr *MetadataRouter) executeUpdate(
 	mr.mu.Lock()
 	entry.lastSent = formattedText
 	entry.currentInput = inputName
+	entry.unsettled = ""
 	mr.mu.Unlock()
 	return true
 }
