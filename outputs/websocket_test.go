@@ -25,7 +25,7 @@ func TestWebSocketOutputSendsUnmappedHeartbeat(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		output, err := NewWebSocketOutput("ws", config.WebSocketOutputConfig{
 			Path:              "/ws",
-			HeartbeatInterval: 30,
+			HeartbeatInterval: 1,
 			PayloadMapping:    map[string]any{"event": "{{.type}}"},
 		})
 		if err != nil {
@@ -54,8 +54,8 @@ func TestWebSocketOutputSendsUnmappedHeartbeat(t *testing.T) {
 		if got := string(msg); got != `{"type":"heartbeat"}` {
 			t.Errorf("message = %s, want {\"type\":\"heartbeat\"}", got)
 		}
-		if got := time.Since(start); got != 30*time.Second {
-			t.Errorf("heartbeat after %v, want 30s", got)
+		if got := time.Since(start); got != time.Second {
+			t.Errorf("heartbeat after %v, want 1s", got)
 		}
 	})
 }

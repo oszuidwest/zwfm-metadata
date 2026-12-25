@@ -26,9 +26,8 @@ func TestRDSFormatterCharacters(t *testing.T) {
 		{name: "ellipsis as three dots", in: "Wait\u2026", want: "Wait..."},
 		{name: "euro sign as EUR", in: "\u20ac5", want: "EUR5"},
 		{name: "plain spaces", in: "a\u00a0b\u2002c\u2003d\u2009e\u200af\u202fg", want: "a b c d e f g"},
-		// 57 characters but 107 bytes, so counting bytes would remove the parentheses.
-		{name: "counts characters, not bytes", in: strings.Repeat("é", 50) + " (Live)", want: strings.Repeat("é", 50) + " (Live)"},
-		{name: "keeps 64 characters", in: strings.Repeat("é", 64), want: strings.Repeat("é", 64)},
+		// 64 characters but 121 bytes, so counting bytes would remove the parentheses.
+		{name: "keeps 64 characters", in: strings.Repeat("é", 57) + " (Live)", want: strings.Repeat("é", 57) + " (Live)"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

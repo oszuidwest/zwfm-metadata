@@ -337,26 +337,15 @@ func TestWebSocketHubPendingPongDoesNotHoldUpMessages(t *testing.T) {
 	hub := NewWebSocketHub("test")
 	hub.pingInterval = 20 * time.Millisecond
 
-	pinged := make(chan struct{}, 1)
 	conn := dialTestWebSocket(t, hub.HandleConnection, &websocket.DialOptions{
+		// The pong never comes, so the ping is still pending when the message is sent.
 		OnPingReceived: func(context.Context, []byte) bool {
-			select {
-			case pinged <- struct{}{}:
-			default:
-			}
+			hub.Broadcast(map[string]any{"kind": "broadcast"})
 			return false
 		},
 	})
 
-	messages := startMessageReader(conn)
-	select {
-	case <-pinged:
-	case <-time.After(time.Second):
-		t.Fatal("expected a ping")
-	}
-
-	hub.Broadcast(map[string]any{"kind": "broadcast"})
-	waitForMessages(t, messages, 1, time.Second)
+	waitForMessages(t, startMessageReader(conn), 1, time.Second)
 }
 
 func TestWebSocketHubDropsClientOnWriteTimeout(t *testing.T) {
