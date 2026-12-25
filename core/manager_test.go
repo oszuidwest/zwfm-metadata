@@ -563,6 +563,73 @@ func TestRejectedMetadataKeepsRetry(t *testing.T) {
 	})
 }
 
+// Without a failure, the song stays on the output while rejected metadata keeps its input
+// available, also past its own expiry. An outage must not leave an older text there.
+func TestRetryOutlivesExpiryOfItsSongDuringRejectedMetadata(t *testing.T) {
+	for _, outage := range []time.Duration{0, 90 * time.Second} {
+		t.Run(outage.String(), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				input, output := setupTestRouter(t, 0, rejectJingles())
+				input.SetMetadata(testMetadata("", "Previous Song"))
+				expectSent(t, output, "Previous Song")
+
+				failFor(output, outage)
+				input.SetMetadata(expiringIn("Song", time.Minute))
+				synctest.Sleep(50 * time.Second)
+				input.SetMetadata(expiringIn("JINGLE", 5*time.Minute))
+
+				if st, ok := output.waitForSend(time.Minute); !ok || st.Title != "Song" {
+					t.Fatalf("expected the song while the jingle is available, got %q", st.String())
+				}
+			})
+		})
+	}
+}
+
+// A refresh with a new expiry sends nothing by itself, but a waiting retry must not deliver the
+// old expiry. The rejected metadata does not undo the refresh.
+func TestRetrySendsRefreshedMetadata(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		input, output := setupTestRouter(t, 0, rejectJingles())
+		failFor(output, 2500*time.Millisecond) // sends at 0 and 1 seconds fail, the next one is at 3
+		input.SetMetadata(expiringIn("Song", time.Minute))
+		synctest.Sleep(500 * time.Millisecond)
+		refreshed := expiringIn("Song", time.Hour)
+		input.SetMetadata(refreshed)
+		synctest.Sleep(1500 * time.Millisecond)
+		input.SetMetadata(testMetadata("", "JINGLE"))
+
+		if st, ok := output.waitForSend(time.Minute); !ok || st.Original != refreshed {
+			t.Fatalf("expected the refreshed metadata, got %+v", st)
+		}
+	})
+}
+
+// The expiration checker queues the refreshed fallback during the failing send.
+func TestRetryOfFallbackSendsRefreshedMetadata(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		router, primary, fallback := newFallbackRouter(
+			t, nil, expiringMetadata("Song"), expiringIn("Station Name", time.Hour))
+		output := newMockOutput("output")
+		var refreshed *Metadata
+		output.beforeSend = func(st *StructuredText) error {
+			if st.Title != "Station Name" || refreshed != nil {
+				return nil
+			}
+			refreshed = expiringIn("Station Name", 2*time.Hour)
+			fallback.SetMetadata(refreshed)
+			time.Sleep(2 * time.Second)
+			return errors.New("destination unavailable")
+		}
+		startRouter(t, router, output, OutputTiming{}, primary, fallback)
+		expectSent(t, output, "Song")
+
+		if st, ok := output.waitForSend(trackLength + time.Minute); !ok || st.Original != refreshed {
+			t.Fatalf("expected the refreshed metadata, got %+v", st)
+		}
+	})
+}
+
 // The higher input is available but holds rejected metadata, so the output still switches
 // to the fallback. A change of that fallback must not be lost.
 func TestChangeOfRetriedInputReplacesRetry(t *testing.T) {
@@ -754,6 +821,23 @@ func TestRejectedMetadataHidesLowerInputWithoutFailure(t *testing.T) {
 	})
 }
 
+// An empty name is accepted, but is also how the router notes that nothing failed.
+func TestUnnamedLowerInputStaysHiddenWithoutFailure(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		router := NewMetadataRouter()
+		primary, unnamed := newMockInput("primary"), newMockInput("")
+		primary.SetMetadata(testMetadata("", "Song"))
+		addInput(t, router, primary, InputSpec{})
+		addInput(t, router, unnamed, InputSpec{})
+		output := newMockOutput("output")
+		startRouter(t, router, output, OutputTiming{}, primary, unnamed)
+		expectSent(t, output, "Song")
+
+		unnamed.SetMetadata(testMetadata("", "Lower text"))
+		expectNoSend(t, output, time.Minute)
+	})
+}
+
 // The fallback follows the expiry of the song, also when a retry is still being sent by then.
 func TestSongExpiringDuringSlowRetryKeepsFallbackDelay(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -782,18 +866,34 @@ func TestSongExpiringDuringSlowRetryKeepsFallbackDelay(t *testing.T) {
 	})
 }
 
-// The song expires between two expiration checks, just before its retry is due.
+// The song ends between two expiration checks, just before its retry is due.
 func TestExpiredRetryIsNotSentBeforeNextCheck(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		input, output := setupTestRouter(t, 0, nil)
-		failFor(output, 2500*time.Millisecond)
+	tests := []struct {
+		name    string
+		ttl     time.Duration
+		cleared bool // the input drops its metadata altogether
+	}{
+		{name: "expired", ttl: 2900 * time.Millisecond},
+		{name: "cleared", ttl: time.Hour, cleared: true},
+	}
 
-		synctest.Sleep(200 * time.Millisecond)
-		song := expiringIn("Song", 2900*time.Millisecond)
-		input.SetMetadata(song) // sends at 0.2 and 1.2 seconds fail, the next one is due at 3.2
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				input, output := setupTestRouter(t, 0, nil)
+				failFor(output, 2500*time.Millisecond)
 
-		expectNoSend(t, output, time.Minute)
-	})
+				synctest.Sleep(200 * time.Millisecond)
+				input.SetMetadata(expiringIn("Song", tt.ttl)) // sends at 0.2 and 1.2 seconds fail, the next one is due at 3.2
+				synctest.Sleep(2900 * time.Millisecond)
+				if tt.cleared {
+					input.SetMetadata(nil)
+				}
+
+				expectNoSend(t, output, time.Minute)
+			})
+		})
+	}
 }
 
 // The fallbacks after a failed song are timed as after a delivered one.

@@ -453,7 +453,7 @@ func (mr *MetadataRouter) inputAvailable(inputName string) bool {
 // corrects reports whether new metadata of inputName replaces a text of that input that
 // failed to arrive, or that is still being sent and can fail.
 func (mr *MetadataRouter) corrects(entry *outputEntry, inputName string) bool {
-	return entry.unsettled == inputName && mr.inputAvailable(inputName) &&
+	return entry.unsettled != "" && entry.unsettled == inputName && mr.inputAvailable(inputName) &&
 		(entry.pending == nil || entry.pending.inputName == inputName)
 }
 
@@ -673,6 +673,14 @@ func (mr *MetadataRouter) transformMetadataForOutput(
 // executeUpdate sends changed text and records it once it is delivered. A failed send is
 // scheduled again.
 func (mr *MetadataRouter) executeUpdate(outputName string, entry *outputEntry, update *outputUpdate) {
+	// A refresh can have given the same text a new expiry since the first attempt.
+	if update.retryWait > 0 {
+		current := mr.inputs[update.inputName].input.GetMetadata()
+		if current.IsAvailable() && current.sameContent(update.metadata) {
+			update.metadata = current
+		}
+	}
+
 	st := mr.transformMetadataForOutput(entry, update.metadata, update.inputName)
 	formattedText, ok := mr.claim(entry, update, st)
 	if !ok {
