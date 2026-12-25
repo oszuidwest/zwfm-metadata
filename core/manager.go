@@ -344,7 +344,8 @@ func (mr *MetadataRouter) handleInputMetadata(ctx context.Context, inputName str
 	}
 }
 
-// scheduleInputChangeUpdates queues delayed updates for outputs using this input as their highest priority source.
+// scheduleInputChangeUpdates queues changes from the highest-priority available input
+// or a correction from the input whose delivery is still unsettled.
 func (mr *MetadataRouter) scheduleInputChangeUpdates(inputName string, metadata *Metadata) {
 	mr.mu.Lock()
 	defer mr.mu.Unlock()
@@ -356,7 +357,6 @@ func (mr *MetadataRouter) scheduleInputChangeUpdates(inputName string, metadata 
 			continue
 		}
 
-		// A text that failed to arrive is corrected even while a higher input holds rejected metadata.
 		highestPriorityInput, _ := mr.findHighestPriorityInput(entry)
 		if inputName != highestPriorityInput && !entry.corrects(inputName) {
 			continue
@@ -540,8 +540,8 @@ func (mr *MetadataRouter) runOutputWorker(ctx context.Context, outputName string
 		lapsed := mr.retryLapsed(pending)
 		mr.mu.Unlock()
 
-		if !lapsed && !mr.executeUpdate(outputName, entry, pending.inputName, pending.metadata, pending.reason) {
-			mr.scheduleRetry(outputName, entry, pending)
+		if !lapsed {
+			mr.executeUpdate(outputName, entry, pending)
 		}
 	}
 }
@@ -644,46 +644,44 @@ func (mr *MetadataRouter) transformMetadataForOutput(
 	return st
 }
 
-// executeUpdate records state only after changed content is delivered successfully. It
-// reports false when the delivery failed.
-func (mr *MetadataRouter) executeUpdate(
-	outputName string, entry *outputEntry, inputName string, metadata *Metadata, reason string,
-) bool {
-	st := mr.transformMetadataForOutput(entry, metadata, inputName)
+// executeUpdate sends changed text and records it once it is delivered. A failed send is
+// scheduled again.
+func (mr *MetadataRouter) executeUpdate(outputName string, entry *outputEntry, update *outputUpdate) {
+	st := mr.transformMetadataForOutput(entry, update.metadata, update.inputName)
 	formattedText := st.String()
 
 	mr.mu.Lock()
 	if !st.HasContent() {
 		// This can have replaced a retry. The fallback from this input then corrects the text.
 		if entry.unsettled != "" {
-			entry.currentInput = inputName
+			entry.currentInput = update.inputName
 		}
 		mr.mu.Unlock()
-		return true
+		return
 	}
 	if formattedText == entry.lastSent {
-		entry.currentInput = inputName
+		entry.currentInput = update.inputName
 		mr.mu.Unlock()
-		return true
+		return
 	}
-	entry.unsettled = inputName
+	entry.unsettled = update.inputName
 	mr.mu.Unlock()
 
 	slog.Debug("Executing update for output",
-		"update_type", reason,
+		"update_type", update.reason,
 		"output", outputName,
 		"text", formattedText,
 	)
 
 	if err := entry.output.Send(st); err != nil {
 		slog.Error("Failed to send output update", "output", outputName, "error", err)
-		return false
+		mr.scheduleRetry(outputName, entry, update)
+		return
 	}
 
 	mr.mu.Lock()
 	entry.lastSent = formattedText
-	entry.currentInput = inputName
+	entry.currentInput = update.inputName
 	entry.unsettled = ""
 	mr.mu.Unlock()
-	return true
 }
