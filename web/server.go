@@ -4,6 +4,7 @@ package web
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -27,11 +28,12 @@ type metadataUpdater interface {
 
 // Server provides the HTTP dashboard, API endpoints, and WebSocket connections.
 type Server struct {
-	port         int
-	router       *core.MetadataRouter
-	server       *http.Server
-	dashboardHub *utils.WebSocketHub
-	assets       map[string]*asset // keyed by route pattern
+	port          int
+	router        *core.MetadataRouter
+	server        *http.Server
+	dashboardHub  *utils.WebSocketHub
+	dashboardPage []byte
+	assets        map[string]asset
 }
 
 type dashboardData struct {
@@ -45,14 +47,13 @@ func NewServer(port int, router *core.MetadataRouter, stationName, brandColor st
 	if err != nil {
 		return nil, err
 	}
-	page := dashboardHTML(stationName, brandColor, utils.Version, utils.GetBuildYear())
-	assets["/{$}"] = newAsset("text/html; charset=utf-8", []byte(page))
 
 	s := &Server{
-		port:         port,
-		router:       router,
-		dashboardHub: utils.NewWebSocketHub("dashboard"),
-		assets:       assets,
+		port:          port,
+		router:        router,
+		dashboardHub:  utils.NewWebSocketHub("dashboard"),
+		dashboardPage: []byte(dashboardHTML(stationName, brandColor, utils.Version, utils.GetBuildYear())),
+		assets:        assets,
 	}
 
 	s.dashboardHub.SetOnConnect(func() any {
@@ -67,8 +68,9 @@ func (s *Server) Start(ctx context.Context) error {
 	mux := http.NewServeMux()
 
 	for path, a := range s.assets {
-		mux.Handle("GET "+path, a)
+		mux.HandleFunc("GET "+path, serveAsset(a))
 	}
+	mux.HandleFunc("GET /{$}", serveAsset(asset{data: s.dashboardPage, contentType: "text/html; charset=utf-8"}))
 	mux.HandleFunc("GET /input/dynamic", s.dynamicInputHandler)
 	mux.HandleFunc("GET /ws/dashboard", s.dashboardHub.HandleConnection)
 
@@ -161,6 +163,19 @@ func (s *Server) dynamicInputHandler(w http.ResponseWriter, req *http.Request) {
 	w.Header().Set("Content-Type", "text/plain")
 	if _, err := w.Write([]byte("OK")); err != nil {
 		slog.Warn("Failed to write HTTP response", "error", err)
+	}
+}
+
+// serveAsset lets browsers keep a copy but check it on every visit. ServeContent answers
+// 304 while the copy is current.
+func serveAsset(a asset) http.HandlerFunc {
+	etag := fmt.Sprintf(`"%x"`, sha256.Sum256(a.data))
+	return func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("Content-Type", a.contentType)
+		w.Header().Set("Cache-Control", cacheControlNoCache)
+		w.Header().Set("ETag", etag)
+
+		http.ServeContent(w, req, "", time.Time{}, bytes.NewReader(a.data))
 	}
 }
 
