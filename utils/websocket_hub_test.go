@@ -266,47 +266,37 @@ func TestWebSocketHubOnConnectMarshalFailureRemovesClient(t *testing.T) {
 	}
 }
 
-func TestWebSocketHubSendsHeartbeatWhenIdle(t *testing.T) {
-	hub := NewWebSocketHub("test")
-	hub.SetHeartbeat(20*time.Millisecond, []byte(`{"kind":"heartbeat"}`))
+func TestWebSocketHubSendsHeartbeatOnlyWhenIdle(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		hub := NewWebSocketHub("test")
+		hub.SetHeartbeat(10*time.Second, []byte(`"heartbeat"`))
 
-	conn, server := dialTestWebSocket(t, hub.HandleConnection, nil)
-	defer server.Close()
-	defer conn.CloseNow() //nolint:errcheck // Best-effort cleanup
-
-	messages := startMessageReader(conn)
-	for _, message := range waitForMessages(t, messages, 2, time.Second) {
-		if message["kind"] != "heartbeat" {
-			t.Fatalf("message = %#v, want a heartbeat", message)
+		client := httptest.NewTestServer(t, http.HandlerFunc(hub.HandleConnection)).Client()
+		conn, _, err := websocket.Dial(t.Context(), "ws://example.com/", &websocket.DialOptions{HTTPClient: client}) //nolint:bodyclose // The library closes it
+		if err != nil {
+			t.Fatalf("Dial() error = %v", err)
 		}
-	}
-}
+		defer conn.CloseNow() //nolint:errcheck // Best-effort cleanup
 
-func TestWebSocketHubBroadcastPostponesHeartbeat(t *testing.T) {
-	hub := NewWebSocketHub("test")
-	hub.SetHeartbeat(250*time.Millisecond, []byte(`{"kind":"heartbeat"}`))
+		// Each broadcast comes within the interval and starts it again.
+		start := time.Now()
+		for _, at := range []time.Duration{6 * time.Second, 12 * time.Second, 18 * time.Second} {
+			time.AfterFunc(at, func() { hub.Broadcast("busy") })
+		}
 
-	conn, server := dialTestWebSocket(t, hub.HandleConnection, nil)
-	defer server.Close()
-	defer conn.CloseNow() //nolint:errcheck // Best-effort cleanup
-
-	messages := startMessageReader(conn)
-	waitForClientCount(t, hub, 1, time.Second)
-
-	const broadcasts = 24
-	for i := range broadcasts {
-		hub.Broadcast(map[string]any{"id": fmt.Sprintf("busy-%d", i), "kind": "broadcast"})
-		time.Sleep(25 * time.Millisecond)
-	}
-
-	received := waitForMessages(t, messages, broadcasts, time.Second)
-	if hasMessageKind(received, "heartbeat") {
-		t.Fatal("heartbeat sent while broadcasts kept the connection busy")
-	}
-
-	if last := waitForMessages(t, messages, 1, time.Second); last[0]["kind"] != "heartbeat" {
-		t.Fatalf("message after the broadcasts = %#v, want a heartbeat", last[0])
-	}
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		want := []string{`"busy" 6s`, `"busy" 12s`, `"busy" 18s`, `"heartbeat" 28s`, `"heartbeat" 38s`}
+		for _, message := range want {
+			_, msg, err := conn.Read(ctx)
+			if err != nil {
+				t.Fatalf("Read() error = %v", err)
+			}
+			if got := fmt.Sprintf("%s %v", msg, time.Since(start)); got != message {
+				t.Fatalf("message = %s, want %s", got, message)
+			}
+		}
+	})
 }
 
 // pipeResponse hands one end of a pipe to the handler as its connection.
@@ -620,15 +610,4 @@ func assertMessageIDs(t *testing.T, messages []map[string]any, wantIDs map[strin
 			t.Fatalf("missing broadcast message id %q", id)
 		}
 	}
-}
-
-func hasMessageKind(messages []map[string]any, want string) bool {
-	for _, message := range messages {
-		kind, ok := message["kind"].(string)
-		if ok && kind == want {
-			return true
-		}
-	}
-
-	return false
 }

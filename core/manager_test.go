@@ -235,39 +235,19 @@ func TestDelayedUpdatePreservedWhenNewMetadataFiltered(t *testing.T) {
 }
 
 func TestOutputUpdatesStayOrdered(t *testing.T) {
-	input, output := setupTestRouter(t, 0, nil)
-	oldStarted, currentStarted := make(chan struct{}), make(chan struct{})
-	releaseOld := make(chan struct{})
-	output.beforeSend = func(st *StructuredText) {
-		switch st.Title {
-		case "old":
-			close(oldStarted)
-			<-releaseOld
-		case "current":
-			close(currentStarted)
-		}
-	}
+	synctest.Test(t, func(t *testing.T) {
+		input, output := setupTestRouter(t, 0, nil)
+		started, release := blockSend(t, output, "old")
 
-	input.SetMetadata(testMetadata("", "old"))
-	select {
-	case <-oldStarted:
-	case <-time.After(time.Second):
-		t.Fatal("old update did not start")
-	}
-	input.SetMetadata(testMetadata("", "current"))
-	startedOutOfOrder := false
-	select {
-	case <-currentStarted:
-		startedOutOfOrder = true
-	case <-time.After(100 * time.Millisecond):
-	}
-	close(releaseOld)
-	if startedOutOfOrder {
-		t.Fatal("current update started before the old update completed")
-	}
+		input.SetMetadata(testMetadata("", "old"))
+		<-started
+		input.SetMetadata(testMetadata("", "current"))
+		expectNoSend(t, output, time.Second)
 
-	expectSent(t, output, "old")
-	expectSent(t, output, "current")
+		release()
+		expectSent(t, output, "old")
+		expectSent(t, output, "current")
+	})
 }
 
 func TestBlockedOutputDoesNotDelayOtherOutputs(t *testing.T) {
