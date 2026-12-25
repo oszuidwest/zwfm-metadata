@@ -441,7 +441,7 @@ func TestFailedStaticInputIsRetriedWithGrowingWaits(t *testing.T) {
 		sends := failFor(output, 100*time.Second)
 		startRouter(t, router, output, OutputTiming{}, input)
 
-		synctest.Sleep(time.Hour)
+		synctest.Sleep(3 * time.Minute)
 		want := []time.Duration{0, 1, 3, 7, 15, 31, 61, 91, 121}
 		for i := range want {
 			want[i] *= time.Second
@@ -782,7 +782,6 @@ func TestSlowFailingFallbackKeepsGrowingWaits(t *testing.T) {
 		expectSent(t, output, "Song")
 
 		synctest.Sleep(trackLength + 2*time.Minute)
-		synctest.Wait()
 		var gaps []time.Duration
 		for i := range sends[1:] {
 			gaps = append(gaps, sends[i+1].Sub(sends[i])-10*time.Second)
@@ -844,7 +843,6 @@ func TestCancellationDuringFailingSendQueuesNoRetry(t *testing.T) {
 
 		cancel()
 		synctest.Sleep(time.Minute)
-		synctest.Wait()
 
 		router.mu.RLock()
 		defer router.mu.RUnlock()
@@ -1116,7 +1114,6 @@ func TestFallbackWithDuplicateContentUpdatesCurrentInputWithoutSending(t *testin
 		}
 
 		synctest.Sleep(trackLength + time.Second)
-		synctest.Wait()
 
 		if got := router.GetOutputStatus()[0].CurrentInput; got != "fallback" {
 			t.Errorf("current input = %q, want %q", got, "fallback")
