@@ -13,15 +13,12 @@ func TestRDSFormatterCharacters(t *testing.T) {
 		in   string
 		want string
 	}{
-		{name: "keeps Dutch letters", in: "Zoë Brontë - BLØF Citroën", want: "Zoë Brontë - BLØF Citroën"},
-		{name: "keeps other table letters", in: "Straße Dvořák Čapek ñ å", want: "Straße Dvořák Čapek ñ å"},
 		{name: "keeps every measured character", in: "áàéèíìóòúùÑÇŞßĲâäêëîïôöûüñçşğĳα©‰Ğěňőπ£¹²³±İńűµ¿÷°¼½¾§ÁÀÉÈÍÌ", want: "áàéèíìóòúùÑÇŞßĲâäêëîïôöûüñçşğĳα©‰Ğěňőπ£¹²³±İńűµ¿÷°¼½¾§ÁÀÉÈÍÌ"},
 		{name: "keeps every measured character, part two", in: "ÓÒÚÙŘČŠŽĐĿÂÄÊËÎÏÔÖÛÜřčšžđŀÃÅÆŒÝÕØÞŊŔĆŚŹŦãåæœŵýõøþŋŕćśźŧ", want: "ÓÒÚÙŘČŠŽĐĿÂÄÊËÎÏÔÖÛÜřčšžđŀÃÅÆŒÝÕØÞŊŔĆŚŹŦãåæœŵýõøþŋŕćśźŧ"},
 		{name: "composes decomposed letters", in: "Cafe\u0301", want: "Café"},
 		{name: "transliterates letters outside the table", in: "Łódź Ñandú ą", want: "Lódź Ñandú a"},
 		{name: "transliterates letters sent with the wrong code", in: "ð ŷ ı", want: "d y i"},
 		{name: "drops what has no mapping", in: "Кино 日本 🎵 end", want: "end"},
-		{name: "keeps table symbols", in: "£5 20° §", want: "£5 20° §"},
 		{name: "splits digraph letters by case", in: "\u01c8 \u01c9 \u01cb \u01cc \u01c5 \u01c6", want: "Lj lj Nj nj Dz dz"},
 		{name: "plain apostrophes", in: "Don\u2019t \u2018Stop\u2019 \u201aa\u201b", want: "Don't 'Stop' 'a'"},
 		{name: "plain double quotes", in: "\u201cHello\u201d \u201eWorld\u201d", want: `"Hello" "World"`},

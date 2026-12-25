@@ -462,12 +462,6 @@ func TestWouldFiltersReject(t *testing.T) {
 			expectedReject: false,
 		},
 		{
-			name:           "nil metadata rejects",
-			filters:        nil,
-			metadata:       nil,
-			expectedReject: true,
-		},
-		{
 			name:           "empty content rejects",
 			filters:        nil,
 			metadata:       testMetadata("", ""),

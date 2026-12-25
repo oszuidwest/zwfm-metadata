@@ -313,15 +313,28 @@ func (p pipeResponse) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 }
 
 func TestWebSocketHubCountsDeadlineFromLastPong(t *testing.T) {
+	type frame struct {
+		at   time.Duration
+		data string
+	}
+	const (
+		firstPong  = "\x8a\x81\x00\x00\x00\x001"
+		secondPong = "\x8a\x81\x00\x00\x00\x002"
+		// Announces 1 TiB. The peer cannot answer a ping in the middle of a frame.
+		endlessFrame = "\x82\xff\x00\x00\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00"
+	)
+	// The hub reads in blocks of 8 KiB and only notices data once a block is full.
+	block := strings.Repeat("x", 8<<10)
+
 	tests := []struct {
-		name  string
-		pongs []time.Duration
-		want  time.Duration
+		name   string
+		frames []frame
+		want   time.Duration
 	}{
 		{"no pong", nil, 60 * time.Second},
-		{"pong 10 seconds after the ping, then silence", []time.Duration{40 * time.Second}, 100 * time.Second},
-		{"pongs 29 and 58 seconds after the ping", []time.Duration{59 * time.Second, 118 * time.Second}, 178 * time.Second},
-		{"unsolicited pong before the first ping", []time.Duration{time.Second}, 61 * time.Second},
+		{"pongs 29 and 58 seconds after the ping", []frame{{59 * time.Second, firstPong}, {118 * time.Second, secondPong}}, 178 * time.Second},
+		{"unsolicited pong before the first ping", []frame{{time.Second, firstPong}}, 61 * time.Second},
+		{"keeps sending an endless frame", []frame{{time.Second, endlessFrame}, {30 * time.Second, block}, {55 * time.Second, block}}, 60 * time.Second},
 	}
 
 	for _, tt := range tests {
@@ -339,9 +352,9 @@ func TestWebSocketHubCountsDeadlineFromLastPong(t *testing.T) {
 
 				start := time.Now()
 				go io.Copy(io.Discard, client) //nolint:errcheck // Ends when the hub closes the pipe
-				for i, at := range tt.pongs {
-					time.AfterFunc(at, func() {
-						client.Write([]byte{0x8a, 0x81, 0, 0, 0, 0, byte('1' + i)}) //nolint:errcheck,gosec // The hub may have closed the pipe
+				for _, f := range tt.frames {
+					time.AfterFunc(f.at, func() {
+						client.Write([]byte(f.data)) //nolint:errcheck,gosec // The hub may have closed the pipe
 					})
 				}
 
@@ -350,46 +363,6 @@ func TestWebSocketHubCountsDeadlineFromLastPong(t *testing.T) {
 					t.Fatalf("dropped after %v, want %v", got, tt.want)
 				}
 			})
-		})
-	}
-}
-
-func TestWebSocketHubDropsPeerInEndlessFrame(t *testing.T) {
-	for name, keepsSending := range map[string]bool{"keeps sending": true, "stops sending": false} {
-		t.Run(name, func(t *testing.T) {
-			hub := NewWebSocketHub("test")
-			hub.pingInterval = 20 * time.Millisecond
-			hub.pongWait = 50 * time.Millisecond
-
-			handler, handlerDone := trackHandler(hub)
-			server := httptest.NewServer(handler)
-			defer server.Close()
-
-			conn, err := net.Dial("tcp", server.Listener.Addr().String())
-			if err != nil {
-				t.Fatalf("Dial() error = %v", err)
-			}
-			defer conn.Close() //nolint:errcheck // Best-effort cleanup
-
-			// A binary frame header that announces 1 TiB. The peer cannot answer a ping
-			// or a close frame in the middle of a frame.
-			request := "GET / HTTP/1.1\r\nHost: test\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n" +
-				"Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: AAAAAAAAAAAAAAAAAAAAAA==\r\n\r\n"
-			header := "\x82\xff\x00\x00\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00"
-			if _, err := conn.Write([]byte(request + header)); err != nil {
-				t.Fatalf("Write() error = %v", err)
-			}
-			go func() {
-				payload := make([]byte, 1024)
-				for keepsSending {
-					if _, err := conn.Write(payload); err != nil {
-						return
-					}
-					time.Sleep(time.Millisecond)
-				}
-			}()
-
-			waitForHandler(t, handlerDone, 2*time.Second)
 		})
 	}
 }

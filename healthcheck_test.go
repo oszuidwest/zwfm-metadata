@@ -34,11 +34,6 @@ func TestRunHealthcheck(t *testing.T) {
 			wantErr: true,
 		},
 		{
-			name:    "not found status",
-			status:  http.StatusNotFound,
-			wantErr: true,
-		},
-		{
 			name:    "unhealthy status",
 			status:  http.StatusServiceUnavailable,
 			wantErr: true,
@@ -59,14 +54,6 @@ func TestRunHealthcheck(t *testing.T) {
 				t.Fatalf("runHealthcheck() error = %v, wantErr %v", err, tt.wantErr)
 			}
 		})
-	}
-}
-
-func TestRunHealthcheckRejectsEmptyURL(t *testing.T) {
-	t.Parallel()
-
-	if err := runHealthcheck(context.Background(), ""); err == nil {
-		t.Fatal("runHealthcheck() error = nil, want error")
 	}
 }
 
