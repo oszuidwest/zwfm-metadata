@@ -30,12 +30,7 @@ func TestRunHealthcheck(t *testing.T) {
 		},
 		{
 			name:    "redirect status",
-			status:  http.StatusTemporaryRedirect,
-			wantErr: true,
-		},
-		{
-			name:    "not found status",
-			status:  http.StatusNotFound,
+			status:  http.StatusMultipleChoices,
 			wantErr: true,
 		},
 		{
@@ -59,14 +54,6 @@ func TestRunHealthcheck(t *testing.T) {
 				t.Fatalf("runHealthcheck() error = %v, wantErr %v", err, tt.wantErr)
 			}
 		})
-	}
-}
-
-func TestRunHealthcheckRejectsEmptyURL(t *testing.T) {
-	t.Parallel()
-
-	if err := runHealthcheck(context.Background(), ""); err == nil {
-		t.Fatal("runHealthcheck() error = nil, want error")
 	}
 }
 

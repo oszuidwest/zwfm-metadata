@@ -1,13 +1,11 @@
 package utils
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -27,9 +25,7 @@ func TestWebSocketHubBroadcastSerializesWithPingWriter(t *testing.T) {
 	hub.pingInterval = 5 * time.Millisecond
 	hub.sendBufferSize = broadcasts // the burst never makes the client too slow
 
-	conn, server := dialTestWebSocket(t, hub.HandleConnection, nil)
-	defer server.Close()
-	defer conn.CloseNow() //nolint:errcheck // Best-effort cleanup
+	conn := dialTestWebSocket(t, hub.HandleConnection, nil)
 
 	messages := startMessageReader(conn)
 	waitForClientCount(t, hub, 1, time.Second)
@@ -66,43 +62,45 @@ func TestWebSocketHubBroadcastSerializesWithOnConnectWriter(t *testing.T) {
 		}
 	})
 
-	conn, server := dialTestWebSocket(t, hub.HandleConnection, nil)
-	defer server.Close()
-	defer conn.CloseNow() //nolint:errcheck // Best-effort cleanup
+	conn := dialTestWebSocket(t, hub.HandleConnection, nil)
 
 	messages := startMessageReader(conn)
 	waitForClientCount(t, hub, 1, time.Second)
 
 	const broadcasts = 20
-	expectedIDs := make(map[string]struct{}, broadcasts)
+	expectedIDs := make(map[string]bool, broadcasts)
 	start := make(chan struct{})
 	var wg sync.WaitGroup
 
 	for i := range broadcasts {
 		id := fmt.Sprintf("on-connect-race-%d", i)
-		expectedIDs[id] = struct{}{}
+		expectedIDs[id] = true
 
-		wg.Add(1)
-		go func(messageID string) {
-			defer wg.Done()
+		wg.Go(func() {
 			<-start
 			hub.Broadcast(map[string]any{
-				"id":   messageID,
+				"id":   id,
 				"kind": "broadcast",
 			})
-		}(id)
+		})
 	}
 
 	close(start)
 	wg.Wait()
 
 	received := waitForMessages(t, messages, broadcasts+1, 5*time.Second)
-	assertMessageIDs(t, received, expectedIDs)
 
 	// The onConnect message must be first: it is enqueued before the client
 	// becomes visible to Broadcast, so no broadcast can precede it.
 	if kind, _ := received[0]["kind"].(string); kind != "initial" {
 		t.Fatal("expected onConnect message to be delivered first")
+	}
+	for _, message := range received[1:] {
+		id, _ := message["id"].(string)
+		if message["kind"] != "broadcast" || !expectedIDs[id] {
+			t.Fatalf("unexpected or duplicate broadcast: %#v", message)
+		}
+		delete(expectedIDs, id)
 	}
 
 	if got := hub.ClientCount(); got != 1 {
@@ -126,9 +124,7 @@ func TestWebSocketHubCloseDuringOnConnectRemovesClient(t *testing.T) {
 		}
 	})
 
-	conn, server := dialTestWebSocket(t, handler, nil)
-	defer server.Close()
-	defer conn.CloseNow() //nolint:errcheck // Best-effort cleanup
+	conn := dialTestWebSocket(t, handler, nil)
 
 	// The client is not yet registered (onConnect is blocking), so we wait
 	// for the callback to start instead of polling ClientCount.
@@ -171,9 +167,7 @@ func TestWebSocketHubSlowClientDisconnected(t *testing.T) {
 	logs := captureLogs(t)
 	handler, handlerDone := trackHandler(hub)
 
-	conn, server := dialTestWebSocket(t, handler, nil)
-	defer server.Close()
-	defer conn.CloseNow() //nolint:errcheck // Best-effort cleanup
+	dialTestWebSocket(t, handler, nil)
 
 	waitForClientCount(t, hub, 1, time.Second)
 
@@ -204,7 +198,7 @@ func TestWebSocketHubSlowClientDisconnected(t *testing.T) {
 	if got := strings.Count(logs.String(), "too slow"); got != 1 {
 		t.Fatalf("logged %d slow client warnings, want 1", got)
 	}
-	if !strings.Contains(logs.String(), "remote_addr=127.0.0.1:") {
+	if !strings.Contains(logs.String(), "remote_addr=192.0.2.1:") {
 		t.Fatalf("log = %s, want the client address", logs)
 	}
 }
@@ -212,8 +206,7 @@ func TestWebSocketHubSlowClientDisconnected(t *testing.T) {
 func TestWebSocketHubClientInitiatedClose(t *testing.T) {
 	hub := NewWebSocketHub("test")
 
-	conn, server := dialTestWebSocket(t, hub.HandleConnection, nil)
-	defer server.Close()
+	conn := dialTestWebSocket(t, hub.HandleConnection, nil)
 
 	waitForClientCount(t, hub, 1, time.Second)
 
@@ -227,18 +220,19 @@ func TestWebSocketHubClientInitiatedClose(t *testing.T) {
 func TestWebSocketHubBroadcastMarshalFailure(t *testing.T) {
 	hub := NewWebSocketHub("test")
 
-	conn, server := dialTestWebSocket(t, hub.HandleConnection, nil)
-	defer server.Close()
-	defer conn.CloseNow() //nolint:errcheck // Best-effort cleanup
+	conn := dialTestWebSocket(t, hub.HandleConnection, nil)
 
 	waitForClientCount(t, hub, 1, time.Second)
 
-	// Channels cannot be marshaled to JSON. Broadcast should return
-	// without panicking or disconnecting any client.
+	// Channels cannot be marshaled to JSON. The client must see nothing of the failure
+	// and still receive the next message.
 	hub.Broadcast(make(chan int))
+	hub.Broadcast("next")
 
-	if got := hub.ClientCount(); got != 1 {
-		t.Fatalf("ClientCount() = %d after marshal failure, want 1", got)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if _, msg, err := conn.Read(ctx); err != nil || string(msg) != `"next"` {
+		t.Fatalf("Read() = %q, %v, want the next message", msg, err)
 	}
 }
 
@@ -249,9 +243,7 @@ func TestWebSocketHubOnConnectMarshalFailureRemovesClient(t *testing.T) {
 		return make(chan int)
 	})
 
-	conn, server := dialTestWebSocket(t, hub.HandleConnection, nil)
-	defer server.Close()
-	defer conn.CloseNow() //nolint:errcheck // Best-effort cleanup
+	conn := dialTestWebSocket(t, hub.HandleConnection, nil)
 
 	// The marshal failure in HandleConnection closes the connection
 	// before registration, so the client never appears in the map.
@@ -266,93 +258,77 @@ func TestWebSocketHubOnConnectMarshalFailureRemovesClient(t *testing.T) {
 	}
 }
 
-func TestWebSocketHubSendsHeartbeatWhenIdle(t *testing.T) {
-	hub := NewWebSocketHub("test")
-	hub.SetHeartbeat(20*time.Millisecond, []byte(`{"kind":"heartbeat"}`))
+func TestWebSocketHubSendsHeartbeatOnlyWhenIdle(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		hub := NewWebSocketHub("test")
+		hub.SetHeartbeat(10*time.Second, []byte(`"heartbeat"`))
 
-	conn, server := dialTestWebSocket(t, hub.HandleConnection, nil)
-	defer server.Close()
-	defer conn.CloseNow() //nolint:errcheck // Best-effort cleanup
+		conn := dialTestWebSocket(t, hub.HandleConnection, nil)
 
-	messages := startMessageReader(conn)
-	for _, message := range waitForMessages(t, messages, 2, time.Second) {
-		if message["kind"] != "heartbeat" {
-			t.Fatalf("message = %#v, want a heartbeat", message)
+		// Each broadcast comes within the interval and starts it again.
+		start := time.Now()
+		for _, at := range []time.Duration{6 * time.Second, 12 * time.Second, 18 * time.Second} {
+			time.AfterFunc(at, func() { hub.Broadcast("busy") })
 		}
-	}
-}
 
-func TestWebSocketHubBroadcastPostponesHeartbeat(t *testing.T) {
-	hub := NewWebSocketHub("test")
-	hub.SetHeartbeat(250*time.Millisecond, []byte(`{"kind":"heartbeat"}`))
-
-	conn, server := dialTestWebSocket(t, hub.HandleConnection, nil)
-	defer server.Close()
-	defer conn.CloseNow() //nolint:errcheck // Best-effort cleanup
-
-	messages := startMessageReader(conn)
-	waitForClientCount(t, hub, 1, time.Second)
-
-	const broadcasts = 24
-	for i := range broadcasts {
-		hub.Broadcast(map[string]any{"id": fmt.Sprintf("busy-%d", i), "kind": "broadcast"})
-		time.Sleep(25 * time.Millisecond)
-	}
-
-	received := waitForMessages(t, messages, broadcasts, time.Second)
-	if hasMessageKind(received, "heartbeat") {
-		t.Fatal("heartbeat sent while broadcasts kept the connection busy")
-	}
-
-	if last := waitForMessages(t, messages, 1, time.Second); last[0]["kind"] != "heartbeat" {
-		t.Fatalf("message after the broadcasts = %#v, want a heartbeat", last[0])
-	}
-}
-
-// pipeResponse hands one end of a pipe to the handler as its connection.
-type pipeResponse struct {
-	*httptest.ResponseRecorder
-	conn net.Conn
-}
-
-func (p pipeResponse) Hijack() (net.Conn, *bufio.ReadWriter, error) {
-	return p.conn, bufio.NewReadWriter(bufio.NewReader(p.conn), bufio.NewWriter(p.conn)), nil
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		for _, want := range []string{`"busy" 6s`, `"busy" 12s`, `"busy" 18s`, `"heartbeat" 28s`, `"heartbeat" 38s`} {
+			_, msg, err := conn.Read(ctx)
+			if err != nil {
+				t.Fatalf("Read() error = %v", err)
+			}
+			if got := fmt.Sprintf("%s %v", msg, time.Since(start)); got != want {
+				t.Fatalf("message = %s, want %s", got, want)
+			}
+		}
+	})
 }
 
 func TestWebSocketHubCountsDeadlineFromLastPong(t *testing.T) {
+	const pong = "\x8a\x81\x00\x00\x00\x00" // its payload repeats the number of the ping
+	// Announces 1 TiB and sends enough of it to fill the hub's read buffer, because the hub
+	// notices nothing before that. The peer cannot answer a ping in the middle of a frame.
+	endlessFrame := "\x82\xff\x00\x00\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00" + strings.Repeat("x", 64<<10)
+
 	tests := []struct {
-		name  string
-		pongs []time.Duration
-		want  time.Duration
+		name   string
+		frames map[time.Duration]string
+		want   time.Duration
 	}{
 		{"no pong", nil, 60 * time.Second},
-		{"pong 10 seconds after the ping, then silence", []time.Duration{40 * time.Second}, 100 * time.Second},
-		{"pongs 29 and 58 seconds after the ping", []time.Duration{59 * time.Second, 118 * time.Second}, 178 * time.Second},
-		{"unsolicited pong before the first ping", []time.Duration{time.Second}, 61 * time.Second},
+		{"pongs 29 and 58 seconds after the ping", map[time.Duration]string{59 * time.Second: pong + "1", 118 * time.Second: pong + "2"}, 178 * time.Second},
+		{"unsolicited pong before the first ping", map[time.Duration]string{time.Second: pong + "1"}, 61 * time.Second},
+		{"data of an endless frame", map[time.Duration]string{45 * time.Second: endlessFrame}, 60 * time.Second},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				hub := NewWebSocketHub("test")
-				server, client := net.Pipe()
-				defer client.Close() //nolint:errcheck // Best-effort cleanup
-
-				r := httptest.NewRequest(http.MethodGet, "/", http.NoBody)
+				server := httptest.NewTestServer(t, http.HandlerFunc(hub.HandleConnection))
+				r := httptest.NewRequest(http.MethodGet, "http://example.com/", http.NoBody)
+				r.RequestURI = ""
 				r.Header.Set("Connection", "Upgrade")
 				r.Header.Set("Upgrade", "websocket")
 				r.Header.Set("Sec-WebSocket-Version", "13")
 				r.Header.Set("Sec-WebSocket-Key", "AAAAAAAAAAAAAAAAAAAAAA==")
+				resp, err := server.Client().Do(r)
+				if err != nil {
+					t.Fatalf("Do() error = %v", err)
+				}
+				defer resp.Body.Close() //nolint:errcheck // Best-effort cleanup
 
+				// The body of a 101 response is the raw connection.
+				conn := resp.Body.(io.ReadWriter)
 				start := time.Now()
-				go io.Copy(io.Discard, client) //nolint:errcheck // Ends when the hub closes the pipe
-				for i, at := range tt.pongs {
+				for at, data := range tt.frames {
 					time.AfterFunc(at, func() {
-						client.Write([]byte{0x8a, 0x81, 0, 0, 0, 0, byte('1' + i)}) //nolint:errcheck,gosec // The hub may have closed the pipe
+						conn.Write([]byte(data)) //nolint:errcheck,gosec // The hub may have closed the connection
 					})
 				}
 
-				hub.HandleConnection(pipeResponse{httptest.NewRecorder(), server}, r)
+				io.Copy(io.Discard, conn) //nolint:errcheck,gosec // Ends when the hub closes the connection
 				if got := time.Since(start); got != tt.want {
 					t.Fatalf("dropped after %v, want %v", got, tt.want)
 				}
@@ -361,80 +337,32 @@ func TestWebSocketHubCountsDeadlineFromLastPong(t *testing.T) {
 	}
 }
 
-func TestWebSocketHubDropsPeerInEndlessFrame(t *testing.T) {
-	for name, keepsSending := range map[string]bool{"keeps sending": true, "stops sending": false} {
-		t.Run(name, func(t *testing.T) {
-			hub := NewWebSocketHub("test")
-			hub.pingInterval = 20 * time.Millisecond
-			hub.pongWait = 50 * time.Millisecond
-
-			handler, handlerDone := trackHandler(hub)
-			server := httptest.NewServer(handler)
-			defer server.Close()
-
-			conn, err := net.Dial("tcp", server.Listener.Addr().String())
-			if err != nil {
-				t.Fatalf("Dial() error = %v", err)
-			}
-			defer conn.Close() //nolint:errcheck // Best-effort cleanup
-
-			// A binary frame header that announces 1 TiB. The peer cannot answer a ping
-			// or a close frame in the middle of a frame.
-			request := "GET / HTTP/1.1\r\nHost: test\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n" +
-				"Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: AAAAAAAAAAAAAAAAAAAAAA==\r\n\r\n"
-			header := "\x82\xff\x00\x00\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00"
-			if _, err := conn.Write([]byte(request + header)); err != nil {
-				t.Fatalf("Write() error = %v", err)
-			}
-			go func() {
-				payload := make([]byte, 1024)
-				for keepsSending {
-					if _, err := conn.Write(payload); err != nil {
-						return
-					}
-					time.Sleep(time.Millisecond)
-				}
-			}()
-
-			waitForHandler(t, handlerDone, 2*time.Second)
-		})
-	}
-}
-
 func TestWebSocketHubPendingPongDoesNotHoldUpMessages(t *testing.T) {
 	hub := NewWebSocketHub("test")
 	hub.pingInterval = 20 * time.Millisecond
 
-	pinged := make(chan struct{}, 1)
-	conn, server := dialTestWebSocket(t, hub.HandleConnection, &websocket.DialOptions{
+	conn := dialTestWebSocket(t, hub.HandleConnection, &websocket.DialOptions{
+		// The pong never comes, so the ping is still pending when the message is sent.
 		OnPingReceived: func(context.Context, []byte) bool {
-			select {
-			case pinged <- struct{}{}:
-			default:
-			}
+			hub.Broadcast(map[string]any{"kind": "broadcast"})
 			return false
 		},
 	})
-	defer server.Close()
-	defer conn.CloseNow() //nolint:errcheck // Best-effort cleanup
 
-	messages := startMessageReader(conn)
-	select {
-	case <-pinged:
-	case <-time.After(time.Second):
-		t.Fatal("expected a ping")
-	}
-
-	hub.Broadcast(map[string]any{"kind": "broadcast"})
-	waitForMessages(t, messages, 1, time.Second)
+	waitForMessages(t, startMessageReader(conn), 1, time.Second)
 }
 
 func TestWebSocketHubDropsClientOnWriteTimeout(t *testing.T) {
 	hub := NewWebSocketHub("test")
 	hub.writeTimeout = 50 * time.Millisecond
 
-	conn, server := dialTestWebSocket(t, hub.HandleConnection, nil)
-	defer server.Close()
+	// The in-memory network has no buffer limit, so this needs a real socket.
+	server := httptest.NewTestServer(t, http.HandlerFunc(hub.HandleConnection))
+	server.Start()
+	conn, _, err := websocket.Dial(t.Context(), server.URL, nil) //nolint:bodyclose // The library closes it
+	if err != nil {
+		t.Fatalf("Dial() error = %v", err)
+	}
 	defer conn.CloseNow() //nolint:errcheck // Best-effort cleanup
 
 	waitForClientCount(t, hub, 1, time.Second)
@@ -447,9 +375,7 @@ func TestWebSocketHubDropsClientOnWriteTimeout(t *testing.T) {
 func TestWebSocketHubDiscardsClientMessages(t *testing.T) {
 	hub := NewWebSocketHub("test")
 
-	conn, server := dialTestWebSocket(t, hub.HandleConnection, nil)
-	defer server.Close()
-	defer conn.CloseNow() //nolint:errcheck // Best-effort cleanup
+	conn := dialTestWebSocket(t, hub.HandleConnection, nil)
 
 	conn.CloseRead(t.Context())
 	if err := conn.Write(t.Context(), websocket.MessageBinary, make([]byte, 1<<20)); err != nil {
@@ -467,11 +393,9 @@ func TestWebSocketHubDiscardsClientMessages(t *testing.T) {
 func TestWebSocketHubAcceptsAnyOrigin(t *testing.T) {
 	hub := NewWebSocketHub("test")
 
-	conn, server := dialTestWebSocket(t, hub.HandleConnection, &websocket.DialOptions{
+	dialTestWebSocket(t, hub.HandleConnection, &websocket.DialOptions{
 		HTTPHeader: http.Header{"Origin": {"https://other.example"}},
 	})
-	conn.CloseNow() //nolint:errcheck,gosec // Best-effort cleanup
-	server.Close()
 }
 
 func TestWebSocketHubLimitsUpgradeErrorLog(t *testing.T) {
@@ -499,22 +423,22 @@ func captureLogs(t *testing.T) *bytes.Buffer {
 	return &logs
 }
 
-func dialTestWebSocket(t *testing.T, handler http.HandlerFunc, opts *websocket.DialOptions) (*websocket.Conn, *httptest.Server) {
+// dialTestWebSocket connects over an in-memory network, so it also works on a fake clock.
+func dialTestWebSocket(t *testing.T, handler http.HandlerFunc, opts *websocket.DialOptions) *websocket.Conn {
 	t.Helper()
 
-	server := httptest.NewServer(handler)
-
-	conn, resp, err := websocket.Dial(t.Context(), server.URL, opts)
+	if opts == nil {
+		opts = &websocket.DialOptions{}
+	}
+	server := httptest.NewTestServer(t, handler)
+	opts.HTTPClient = server.Client()
+	conn, _, err := websocket.Dial(t.Context(), server.URL, opts) //nolint:bodyclose // The library closes it
 	if err != nil {
-		server.Close()
 		t.Fatalf("Dial() error = %v", err)
 	}
+	t.Cleanup(func() { conn.CloseNow() }) //nolint:errcheck,gosec // Best-effort cleanup
 
-	if resp != nil && resp.Body != nil {
-		resp.Body.Close() //nolint:errcheck,gosec // Best-effort cleanup
-	}
-
-	return conn, server
+	return conn
 }
 
 // trackHandler returns the hub's handler and a channel that closes when the handler
@@ -590,45 +514,4 @@ func waitForMessages(t *testing.T, messages <-chan map[string]any, want int, tim
 	}
 
 	return received
-}
-
-func assertMessageIDs(t *testing.T, messages []map[string]any, wantIDs map[string]struct{}) {
-	t.Helper()
-
-	receivedIDs := make(map[string]struct{}, len(messages))
-
-	for _, message := range messages {
-		kind, _ := message["kind"].(string)
-		if kind != "broadcast" {
-			continue
-		}
-
-		id, ok := message["id"].(string)
-		if !ok {
-			t.Fatalf("broadcast message missing string id: %#v", message)
-		}
-
-		receivedIDs[id] = struct{}{}
-	}
-
-	if len(receivedIDs) != len(wantIDs) {
-		t.Fatalf("received %d broadcast IDs, want %d", len(receivedIDs), len(wantIDs))
-	}
-
-	for id := range wantIDs {
-		if _, ok := receivedIDs[id]; !ok {
-			t.Fatalf("missing broadcast message id %q", id)
-		}
-	}
-}
-
-func hasMessageKind(messages []map[string]any, want string) bool {
-	for _, message := range messages {
-		kind, ok := message["kind"].(string)
-		if ok && kind == want {
-			return true
-		}
-	}
-
-	return false
 }
