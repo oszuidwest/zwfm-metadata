@@ -2,9 +2,7 @@ package inputs
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -136,150 +134,105 @@ func TestURLInputStartCancelsActiveRequest(t *testing.T) {
 	}
 }
 
-type roundTripFunc func(*http.Request) (*http.Response, error)
-
-func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
-
-// feedEntry is what a feed returns from the moment it is published, in seconds after
-// the start.
-type feedEntry struct {
-	published int
-	title     string
-	expires   int // 0 means no expiry
-	farExpiry bool
-	down      bool
-}
-
-// pollTimes runs a URL input in virtual time and returns when it polled the feed, in
-// seconds after the start.
-func pollTimes(t *testing.T, interval int, feed []feedEntry, runFor time.Duration) []int {
-	t.Helper()
-	var polls []int
-	synctest.Test(t, func(t *testing.T) {
-		start := time.Now()
-		transport := http.DefaultTransport
-		t.Cleanup(func() { http.DefaultTransport = transport })
-		http.DefaultTransport = roundTripFunc(func(*http.Request) (*http.Response, error) {
-			now := int(time.Since(start).Seconds())
-			polls = append(polls, now)
-			// Virtual time only moves while everything waits, so without this a loop that
-			// polls nonstop would hang the test instead of failing it.
-			time.Sleep(time.Millisecond)
-			var current feedEntry
-			for _, entry := range feed {
-				if entry.published <= now {
-					current = entry
-				}
-			}
-			if current.down {
-				return nil, errors.New("connection refused")
-			}
-			expiry := ""
-			if current.expires > 0 {
-				expiry = start.Add(time.Duration(current.expires) * time.Second).Format(time.RFC3339)
-			}
-			if current.farExpiry {
-				expiry = "9999-12-31T23:59:59Z"
-			}
-			body := fmt.Sprintf(`{"title":%q,"expiry":%q}`, current.title, expiry)
-			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
-		})
-
-		input, err := NewURLInput("test", &config.URLInputConfig{
-			URL: "http://feed.test", PollingInterval: interval,
-			JSONParsing: true, JSONKey: "title", ExpiryKey: "expiry",
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		ctx, cancel := context.WithTimeout(t.Context(), runFor)
-		defer cancel()
-		if err := input.Start(ctx); err != nil {
-			t.Fatal(err)
-		}
-	})
-	return polls
-}
-
 func TestURLInputStartPollTimes(t *testing.T) {
+	// A feed returns its last entry that is published by the time of the poll. All times
+	// are in seconds after the start.
+	type entry struct {
+		published float64
+		title     string
+		expires   int64 // 0 means no expiry
+		down      bool
+	}
+	// Long enough to overflow a wait that keeps doubling.
+	stuck := []float64{0, 5, 7, 10, 15, 24, 41, 74}
+	for at := 134.0; at < 2400; at += 60 {
+		stuck = append(stuck, at)
+	}
 	tests := []struct {
 		name     string
 		interval int
-		feed     []feedEntry
-		want     []int
+		feed     []entry
+		want     []float64
 	}{
 		{
-			name:     "next song on time",
-			interval: 30,
-			feed:     []feedEntry{{title: "A", expires: 40}, {published: 40, title: "B", expires: 200}},
-			want:     []int{0, 30, 40, 60, 90, 120},
-		},
-		{
-			name:     "every late song gets the short waits",
-			interval: 30,
-			feed: []feedEntry{
-				{title: "A", expires: 40}, {published: 42, title: "B", expires: 100}, {published: 101, title: "C"},
+			name: "song on time, late song, then a failed poll at the expiry", interval: 30,
+			feed: []entry{
+				{title: "A", expires: 10}, {published: 10, title: "B", expires: 40},
+				{published: 43, title: "C", expires: 100},
+				{published: 100, down: true}, {published: 101, title: "D"},
 			},
-			want: []int{0, 30, 40, 41, 43, 60, 90, 100, 101, 120},
+			want: []float64{0, 10, 40, 42, 45, 75, 100, 102},
 		},
 		{
-			name:     "waits stay below the interval",
-			interval: 60,
-			feed:     []feedEntry{{title: "A", expires: 1}},
-			want:     []int{0, 1, 2, 4, 8, 16, 32, 60, 120},
+			name: "feed keeps the expired song", interval: 60,
+			feed: []entry{{title: "A", expires: 5}},
+			want: stuck,
 		},
 		{
-			name:     "failed poll at the expiry",
-			interval: 30,
-			feed:     []feedEntry{{title: "A", expires: 40}, {published: 40, down: true}, {published: 41, title: "B"}},
-			want:     []int{0, 30, 40, 41, 60, 90, 120},
+			name: "failed first poll", interval: 30,
+			feed: []entry{{down: true}, {published: 3, title: "A"}},
+			want: []float64{0, 2, 5, 35},
 		},
 		{
-			name:     "failed first poll",
-			interval: 30,
-			feed:     []feedEntry{{down: true}, {published: 2, title: "A"}},
-			want:     []int{0, 1, 3, 30, 60, 90, 120},
+			name: "no expiry, failed poll at 60 and blank title at 90", interval: 30,
+			feed: []entry{{title: "A"}, {published: 60, down: true}, {published: 90}, {published: 96, title: "B"}},
+			want: []float64{0, 30, 60, 90, 92, 95, 100},
 		},
 		{
-			name:     "blank title without expiry",
-			interval: 60,
-			feed:     []feedEntry{{title: "A"}, {published: 60}, {published: 65, title: "B"}},
-			want:     []int{0, 60, 61, 63, 67, 120},
-		},
-		{
-			name:     "expiry too far away for a duration",
-			interval: 30,
-			feed:     []feedEntry{{title: "A", farExpiry: true}},
-			want:     []int{0, 30, 60, 90, 120},
-		},
-		{
-			name:     "expiry at a regular poll",
-			interval: 30,
-			feed:     []feedEntry{{title: "A", expires: 60}, {published: 61, title: "B"}},
-			want:     []int{0, 30, 60, 61, 90, 120},
-		},
-		{
-			name:     "failed poll with a current song",
-			interval: 30,
-			feed:     []feedEntry{{title: "A"}, {published: 31, down: true}},
-			want:     []int{0, 30, 60, 90, 120},
+			name: "expiry in the year 9922, too far away for a time.Duration", interval: 30,
+			feed: []entry{{title: "A", expires: 250_000_000_000}},
+			want: []float64{0, 30, 60},
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := pollTimes(t, tt.interval, tt.feed, 121*time.Second); !slices.Equal(got, tt.want) {
-				t.Errorf("%d polls at %v, want %v", len(got), got[:min(len(got), 20)], tt.want)
-			}
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				var polls []float64
+				server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					now := time.Since(start).Seconds()
+					polls = append(polls, now)
+					// Slow enough to tell the start of a poll from its end. It also lets virtual
+					// time move, so a loop that polls nonstop fails the test instead of hanging it.
+					time.Sleep(time.Second)
+					var current entry
+					for _, e := range tt.feed {
+						if e.published <= now {
+							current = e
+						}
+					}
+					if current.down {
+						w.WriteHeader(http.StatusServiceUnavailable)
+						return
+					}
+					expiry := ""
+					if current.expires > 0 {
+						expiry = time.Unix(start.Unix()+current.expires, 0).Format(time.RFC3339)
+					}
+					_, _ = fmt.Fprintf(w, `{"title":%q,"expiry":%q}`, current.title, expiry)
+				}))
+				transport := http.DefaultTransport
+				t.Cleanup(func() { http.DefaultTransport = transport })
+				http.DefaultTransport = server.Client().Transport
+
+				input, err := NewURLInput("test", &config.URLInputConfig{
+					URL: server.URL, PollingInterval: tt.interval,
+					JSONParsing: true, JSONKey: "title", ExpiryKey: "expiry",
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				untilNext := time.Duration(int(tt.want[len(tt.want)-1])+tt.interval) * time.Second
+				ctx, cancel := context.WithTimeout(t.Context(), untilNext-time.Millisecond)
+				defer cancel()
+				if err := input.Start(ctx); err != nil {
+					t.Fatal(err)
+				}
+				if !slices.Equal(polls, tt.want) {
+					t.Errorf("polls at %v, want %v", polls, tt.want)
+				}
+			})
 		})
-	}
-}
-
-func TestURLInputStartStopsShortWaitsForStuckFeed(t *testing.T) {
-	polls := pollTimes(t, 30, []feedEntry{{title: "A", expires: 1}}, 8*time.Hour-time.Second)
-
-	// 960 regular polls, the one at the expiry, and 4 short waits before the next regular poll.
-	if len(polls) != 965 {
-		t.Errorf("polled %d times in 8 hours, want 965", len(polls))
 	}
 }

@@ -19,8 +19,7 @@ import (
 // maxBodyBytes caps a feed response, measured after decompression.
 const maxBodyBytes = 1 << 20
 
-// firstRetry is the wait before the next poll when a poll leaves the input without
-// available metadata. The wait doubles per poll until it reaches the polling interval.
+// firstRetry is the first wait after a poll that leaves the input without available metadata.
 const firstRetry = time.Second
 
 // URLInput polls an external URL for metadata with optional JSON parsing.
@@ -47,42 +46,30 @@ func NewURLInput(name string, settings *config.URLInputConfig) (*URLInput, error
 	}, nil
 }
 
-// Start polls on the configured interval until context cancellation. It also polls as
-// soon as the current metadata expires, and then a few more times with growing waits
-// while the feed has no new metadata yet.
+// Start polls until context cancellation. Every poll starts the interval again. The next
+// poll comes sooner if the metadata expires before that, or if there is no available
+// metadata. In that case the wait doubles each time, up to the interval.
 func (u *URLInput) Start(ctx context.Context) error {
 	interval := time.Duration(u.settings.PollingInterval) * time.Second
-	polls := time.NewTicker(interval)
-	defer polls.Stop()
-
-	extra := time.NewTimer(0)
-	extra.Stop()
-	defer extra.Stop()
-
 	retry := firstRetry
 	for {
+		next := time.Now().Add(interval)
 		u.poll(ctx)
 
-		extra.Stop()
 		if metadata := u.GetMetadata(); metadata.IsAvailable() {
 			retry = firstRetry
-			if metadata.ExpiresAt != nil {
-				// A later expiry is looked at again after the next regular poll.
-				if until := time.Until(*metadata.ExpiresAt); until < interval {
-					// Metadata is still available at ExpiresAt itself.
-					extra.Reset(until + time.Nanosecond)
-				}
+			if expiry := metadata.ExpiresAt; expiry != nil && expiry.Before(next) {
+				next = *expiry
 			}
-		} else if retry < interval {
-			extra.Reset(retry)
+		} else if soon := time.Now().Add(retry); soon.Before(next) {
+			next = soon
 			retry *= 2
 		}
 
 		select {
 		case <-ctx.Done():
 			return nil
-		case <-polls.C:
-		case <-extra.C:
+		case <-time.After(time.Until(next)):
 		}
 	}
 }
