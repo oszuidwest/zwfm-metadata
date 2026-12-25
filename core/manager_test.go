@@ -1,9 +1,12 @@
 package core
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -431,23 +434,537 @@ func TestFailedOutputUpdateCanBeRetried(t *testing.T) {
 	}
 }
 
-// emptyingFormatter clears the text, as RDS does with a title that is only an emoji.
-type emptyingFormatter struct{}
+// failFor makes every send fail until down has passed. The returned function lists when
+// each send happened, counted from this call.
+func failFor(output *mockOutput, down time.Duration) (sends func() []time.Duration) {
+	start := time.Now()
+	var at []time.Duration
+	output.beforeSend = func(*StructuredText) {
+		at = append(at, time.Since(start))
+		output.sendErr = nil
+		if time.Since(start) < down {
+			output.sendErr = errors.New("destination unavailable")
+		}
+	}
+	return func() []time.Duration {
+		synctest.Wait()
+		return at
+	}
+}
 
-func (emptyingFormatter) Format(st *StructuredText) { st.Artist, st.Title = "", "" }
+func TestFailedStaticInputIsRetriedWithGrowingWaits(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		router := NewMetadataRouter()
+		input := newMockInput("static")
+		input.SetMetadata(testMetadata("", "Station Name"))
+		addInput(t, router, input, InputSpec{})
+		output := newMockOutput("output")
+		sends := failFor(output, 100*time.Second)
+		startRouter(t, router, output, OutputTiming{}, input)
+
+		synctest.Sleep(time.Hour)
+		want := []time.Duration{0, 1, 3, 7, 15, 31, 61, 91, 121}
+		for i := range want {
+			want[i] *= time.Second
+		}
+		if got := sends(); !slices.Equal(got, want) {
+			t.Fatalf("sends at %v, want %v", got, want)
+		}
+		expectSent(t, output, "Station Name")
+	})
+}
+
+func TestNewerUpdateReplacesRetry(t *testing.T) {
+	tests := []struct {
+		name  string
+		after time.Duration // when the newer update arrives; sending the first one takes 2s
+	}{
+		{name: "while the send is failing", after: time.Second},
+		{name: "while the retry waits", after: 2500 * time.Millisecond},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				input, output := setupTestRouter(t, delaySeconds, nil)
+				output.beforeSend = func(st *StructuredText) {
+					output.sendErr = nil
+					if st.Title == "old" {
+						time.Sleep(2 * time.Second)
+						output.sendErr = errors.New("destination unavailable")
+					}
+				}
+
+				input.SetMetadata(testMetadata("", "old"))
+				synctest.Sleep(delaySeconds*time.Second + tt.after)
+				input.SetMetadata(testMetadata("", "new"))
+
+				expectNoSend(t, output, delaySeconds*time.Second-time.Millisecond)
+				expectSent(t, output, "new")
+				expectNoSend(t, output, time.Minute)
+			})
+		})
+	}
+}
+
+func TestRetryDoesNotHoldBackFallback(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		primary, _, output := setupFallbackRouter(t)
+		primary.SetMetadata(expiringMetadata("First Song"))
+		expectSent(t, output, "First Song")
+
+		failFor(output, trackLength)
+		primary.SetMetadata(expiringMetadata("Second Song"))
+
+		// The destination is back when the song expires, but its retry is dropped.
+		expectNoSend(t, output, trackLength+(delaySeconds+fallbackSeconds)*time.Second-time.Millisecond)
+		expectSent(t, output, "Station Name")
+		expectNoSend(t, output, time.Minute)
+	})
+}
+
+func TestExpiredRetryIsFollowedByFallbackBeforeFirstDelivery(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		router := NewMetadataRouter()
+		primary := newMockInput("primary")
+		primary.SetMetadata(expiringMetadata("Song"))
+		addInput(t, router, primary, InputSpec{})
+		fallback := newMockInput("fallback")
+		fallback.SetMetadata(testMetadata("", "Station Name"))
+		addInput(t, router, fallback, InputSpec{})
+		output := newMockOutput("output")
+		failFor(output, trackLength)
+		startRouter(t, router, output, OutputTiming{Delay: delaySeconds}, primary, fallback)
+
+		expectNoSend(t, output, trackLength+delaySeconds*time.Second-time.Millisecond)
+		expectSent(t, output, "Station Name")
+	})
+}
+
+// refuse makes the destination reject one title, whatever else it accepts.
+func refuse(output *mockOutput, title string) {
+	output.beforeSend = func(st *StructuredText) {
+		output.sendErr = nil
+		if st.Title == title {
+			output.sendErr = errors.New("refused")
+		}
+	}
+}
+
+func rejectJingles() InputSpec {
+	return InputSpec{Filters: []Filter{newPatternFilter("JINGLE", FilterReject)}}
+}
+
+func TestRetryEndsWithTheAvailabilityOfItsInput(t *testing.T) {
+	expiringIn := func(title string, ttl time.Duration) *Metadata {
+		m := testMetadata("", title)
+		m.ExpiresAt = new(time.Now().Add(ttl))
+		return m
+	}
+	tests := []struct {
+		name   string
+		change func() *Metadata // arrives while the retry waits
+		ends   time.Duration    // when that makes the input unavailable
+	}{
+		{name: "goes blank", change: func() *Metadata { return testMetadata("", "") }},
+		{name: "rejected metadata expires first", change: func() *Metadata { return expiringIn("JINGLE", 10*time.Second) }, ends: 10 * time.Second},
+		{name: "refresh adds an expiry", change: func() *Metadata { return expiringIn("Refused", time.Minute) }, ends: time.Minute},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				router := NewMetadataRouter()
+				primary := newMockInput("primary")
+				primary.SetMetadata(testMetadata("", "First Song"))
+				addInput(t, router, primary, rejectJingles())
+				fallback := newMockInput("fallback")
+				fallback.SetMetadata(testMetadata("", "Station Name"))
+				addInput(t, router, fallback, InputSpec{})
+				output := newMockOutput("output")
+				refuse(output, "Refused")
+				startRouter(t, router, output, OutputTiming{Delay: delaySeconds, FallbackDelay: fallbackSeconds}, primary, fallback)
+				expectSent(t, output, "First Song")
+
+				primary.SetMetadata(testMetadata("", "Refused"))
+				synctest.Sleep(time.Minute)
+				primary.SetMetadata(tt.change())
+
+				expectNoSend(t, output, tt.ends+(delaySeconds+fallbackSeconds)*time.Second-time.Millisecond)
+				expectSent(t, output, "Station Name")
+			})
+		})
+	}
+}
+
+func TestRejectedMetadataKeepsRetry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		input, output := setupTestRouter(t, 0, rejectJingles().Filters)
+		failFor(output, 10*time.Second)
+
+		input.SetMetadata(testMetadata("", "Song"))
+		synctest.Sleep(5 * time.Second)
+		input.SetMetadata(testMetadata("", "JINGLE"))
+
+		expectNoSend(t, output, 9*time.Second)
+		expectSent(t, output, "Song")
+	})
+}
+
+// The higher input is available but holds rejected metadata, so the output still switches
+// to the fallback. A change of that fallback must not be lost.
+func TestChangeOfRetriedInputReplacesRetry(t *testing.T) {
+	tests := []struct {
+		name        string
+		queuedTwice bool          // an expiration check queues the fallback again during the send
+		after       time.Duration // when the change arrives; every refused send takes 2s
+		ttl         time.Duration
+		want        string
+	}{
+		{name: "while the send is failing", after: time.Second, ttl: time.Hour, want: "New Station Name"},
+		{name: "while the send is failing and queued again", queuedTwice: true, after: 1500 * time.Millisecond, ttl: time.Hour, want: "New Station Name"},
+		{name: "while the retry waits", after: 2500 * time.Millisecond, ttl: time.Hour, want: "New Station Name"},
+		{name: "already expired", after: 2500 * time.Millisecond, ttl: -time.Second},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				router := NewMetadataRouter()
+				primary := newMockInput("primary")
+				primary.SetMetadata(expiringMetadata("Song"))
+				addInput(t, router, primary, rejectJingles())
+				fallback := newMockInput("fallback")
+				fallback.SetMetadata(testMetadata("", "Refused"))
+				addInput(t, router, fallback, InputSpec{})
+				output := newMockOutput("output")
+				firstRefusal := make(chan struct{}, 100)
+				output.beforeSend = func(st *StructuredText) {
+					output.sendErr = nil
+					if st.Title == "Refused" {
+						firstRefusal <- struct{}{}
+						time.Sleep(2 * time.Second)
+						output.sendErr = errors.New("refused")
+					}
+				}
+				startRouter(t, router, output, OutputTiming{Delay: delaySeconds}, primary, fallback)
+				expectSent(t, output, "Song")
+
+				if !tt.queuedTwice {
+					synctest.Sleep(trackLength - 2*time.Second) // the fallback waits for its delay
+					primary.SetMetadata(testMetadata("", "JINGLE"))
+				}
+				<-firstRefusal
+				synctest.Sleep(tt.after)
+				primary.SetMetadata(testMetadata("", "JINGLE"))
+				change := testMetadata("", "New Station Name")
+				change.ExpiresAt = new(time.Now().Add(tt.ttl))
+				fallback.SetMetadata(change)
+
+				expectNoSend(t, output, delaySeconds*time.Second-time.Millisecond)
+				if tt.want == "" {
+					expectNoSend(t, output, time.Minute)
+					return
+				}
+				expectSent(t, output, tt.want)
+			})
+		})
+	}
+}
+
+// Without a failed send, a higher input with rejected metadata hides the changes of a lower one.
+func TestRejectedMetadataHidesLowerInputWithoutFailure(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		router := NewMetadataRouter()
+		primary, fallback := newMockInput("primary"), newMockInput("fallback")
+		primary.SetMetadata(expiringMetadata("Song"))
+		fallback.SetMetadata(testMetadata("", "Station Name"))
+		addInput(t, router, primary, rejectJingles())
+		addInput(t, router, fallback, InputSpec{})
+		output := newMockOutput("output")
+		startRouter(t, router, output, OutputTiming{FallbackDelay: fallbackSeconds}, primary, fallback)
+		expectSent(t, output, "Song")
+
+		synctest.Sleep(trackLength + 5*time.Second)
+		primary.SetMetadata(testMetadata("", "JINGLE"))
+		fallback.SetMetadata(testMetadata("", "New Station Name"))
+
+		expectNoSend(t, output, (fallbackSeconds-5)*time.Second-time.Millisecond)
+		expectSent(t, output, "Station Name")
+		synctest.Sleep(time.Second) // a change during the send itself would count
+
+		fallback.SetMetadata(testMetadata("", "Latest Station Name"))
+		expectNoSend(t, output, time.Minute)
+	})
+}
+
+// The fallback follows the expiry of the song, also when a retry is still being sent by then.
+func TestSongExpiringDuringSlowRetryKeepsFallbackDelay(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		primary, _, output := setupFallbackRouter(t)
+		attempts := 0
+		output.beforeSend = func(st *StructuredText) {
+			output.sendErr = nil
+			if st.Title == "Song" {
+				attempts++
+				if attempts == 1 {
+					output.sendErr = errors.New("destination unavailable")
+					return
+				}
+				time.Sleep(10 * time.Second)
+			}
+		}
+
+		song := testMetadata("", "Song")
+		song.ExpiresAt = new(time.Now().Add((delaySeconds + 4) * time.Second))
+		primary.SetMetadata(song) // the second attempt lasts from 6 to 16 seconds
+
+		if st, ok := output.waitForSend(17 * time.Second); !ok || st.Title != "Song" {
+			t.Fatalf("expected the slow retry to deliver the song, got %q", st.String())
+		}
+		fallbackDue := song.ExpiresAt.Add((delaySeconds + fallbackSeconds) * time.Second)
+		expectNoSend(t, output, time.Until(fallbackDue)-time.Millisecond)
+		expectSent(t, output, "Station Name")
+	})
+}
+
+func TestOutputWithoutAvailableInputsStaysQuiet(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var log bytes.Buffer
+		previous := slog.Default()
+		t.Cleanup(func() { slog.SetDefault(previous) })
+		slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
+
+		setupTestRouter(t, 0, nil)
+		synctest.Sleep(time.Minute)
+		synctest.Wait()
+		if got := strings.Count(log.String(), "no available inputs"); got != 0 {
+			t.Fatalf("logged %d times that there are no available inputs, want 0", got)
+		}
+	})
+}
+
+// The song expires between two expiration checks, just before its retry is due.
+func TestExpiredRetryIsNotSentBeforeNextCheck(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		input, output := setupTestRouter(t, 0, nil)
+		failFor(output, 2500*time.Millisecond)
+
+		synctest.Sleep(200 * time.Millisecond)
+		song := testMetadata("", "Song")
+		song.ExpiresAt = new(time.Now().Add(2900 * time.Millisecond))
+		input.SetMetadata(song) // sends at 0.2 and 1.2 seconds fail, the next one is due at 3.2
+
+		expectNoSend(t, output, time.Minute)
+	})
+}
+
+// The fallbacks after a failed song are timed as after a delivered one.
+func TestFailedSongKeepsTimingOfNextFallbacks(t *testing.T) {
+	for _, title := range []string{"Song", "Refused"} {
+		t.Run(title, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				router := NewMetadataRouter()
+				primary, middle, last := newMockInput("primary"), newMockInput("middle"), newMockInput("last")
+				show := testMetadata("", "Show")
+				show.ExpiresAt = new(time.Now().Add(trackLength + (delaySeconds+2)*time.Second))
+				middle.SetMetadata(show)
+				last.SetMetadata(testMetadata("", "Station Name"))
+				for _, input := range []*mockInput{primary, middle, last} {
+					addInput(t, router, input, InputSpec{})
+				}
+				output := newMockOutput("output")
+				refuse(output, "Refused")
+				startRouter(t, router, output, OutputTiming{Delay: delaySeconds}, primary, middle, last)
+				expectSent(t, output, "Show")
+
+				song := expiringMetadata(title) // expires two seconds before the show
+				primary.SetMetadata(song)
+				if title != "Refused" {
+					expectSent(t, output, title)
+				}
+				expectNoSend(t, output, time.Until(*song.ExpiresAt)+delaySeconds*time.Second-time.Millisecond)
+				expectSent(t, output, "Show")
+				expectNoSend(t, output, delaySeconds*time.Second-time.Millisecond)
+				expectSent(t, output, "Station Name")
+			})
+		})
+	}
+}
+
+// The destination can have processed a send that it reported as failed, so a fallback with
+// the last confirmed text is sent again.
+func TestFallbackReplacesUnconfirmedSong(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		primary, _, output := setupFallbackRouter(t)
+		refuse(output, "Song")
+		primary.SetMetadata(expiringMetadata("Song"))
+
+		expectNoSend(t, output, trackLength+(delaySeconds+fallbackSeconds)*time.Second-time.Millisecond)
+		expectSent(t, output, "Station Name")
+		expectNoSend(t, output, time.Minute)
+	})
+}
+
+// Only a retry is dropped when its track expires: with a delay, the audio is still to come.
+func TestTrackShorterThanDelayIsStillSent(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		primary, _, output := setupFallbackRouter(t)
+
+		short := testMetadata("", "Jingle")
+		short.ExpiresAt = new(time.Now().Add(2 * time.Second))
+		primary.SetMetadata(short)
+
+		expectSent(t, output, "Jingle")
+	})
+}
+
+// The fallback stayed available all along, but its change was hidden by the failing track.
+func TestExpiredRetryIsFollowedByChangedCurrentInput(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		primary, fallback, output := setupFallbackRouter(t)
+
+		refuse(output, "Song")
+		primary.SetMetadata(expiringMetadata("Song"))
+		synctest.Sleep(time.Minute)
+		fallback.SetMetadata(testMetadata("", "New Station Name"))
+
+		expectNoSend(t, output, trackLength-time.Minute+(delaySeconds+fallbackSeconds)*time.Second-time.Millisecond)
+		expectSent(t, output, "New Station Name")
+	})
+}
+
+// A destination that hangs keeps a send busy for several expiration checks.
+func TestSlowFailingFallbackKeepsGrowingWaits(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		router := NewMetadataRouter()
+		primary := newMockInput("primary")
+		primary.SetMetadata(expiringMetadata("Song"))
+		addInput(t, router, primary, InputSpec{})
+		fallback := newMockInput("fallback")
+		fallback.SetMetadata(testMetadata("", "Station Name"))
+		addInput(t, router, fallback, InputSpec{})
+		output := newMockOutput("output")
+		var sends []time.Time
+		output.beforeSend = func(st *StructuredText) {
+			if st.Title == "Station Name" {
+				sends = append(sends, time.Now())
+				output.sendErr = errors.New("destination unavailable")
+				time.Sleep(10 * time.Second)
+			}
+		}
+		startRouter(t, router, output, OutputTiming{}, primary, fallback)
+		expectSent(t, output, "Song")
+
+		synctest.Sleep(trackLength + 2*time.Minute)
+		synctest.Wait()
+		var gaps []time.Duration
+		for i := range sends[1:] {
+			gaps = append(gaps, sends[i+1].Sub(sends[i])-10*time.Second)
+		}
+		want := []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second}
+		if !slices.Equal(gaps, want) {
+			t.Fatalf("waits between sends = %v, want %v", gaps, want)
+		}
+	})
+}
+
+func TestCancellationDuringFailingSendQueuesNoRetry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		router := NewMetadataRouter()
+		input := newMockInput("input")
+		input.SetMetadata(testMetadata("", "Song"))
+		addInput(t, router, input, InputSpec{})
+		output := newMockOutput("output")
+		output.beforeSend = func(*StructuredText) {
+			output.sendErr = errors.New("destination unavailable")
+			time.Sleep(time.Second)
+		}
+		if err := router.AddOutput(output, OutputSpec{Inputs: []string{input.GetName()}}); err != nil {
+			t.Fatalf("AddOutput failed: %v", err)
+		}
+		if err := router.Start(ctx); err != nil {
+			t.Fatalf("Start failed: %v", err)
+		}
+		synctest.Wait()
+
+		cancel()
+		synctest.Sleep(time.Minute)
+		synctest.Wait()
+
+		router.mu.RLock()
+		defer router.mu.RUnlock()
+		if router.outputs[output.GetName()].pending != nil {
+			t.Fatal("a retry was queued after cancellation")
+		}
+	})
+}
+
+// emptyingFormatter clears the text, as RDS does with a title that is only an emoji.
+type emptyingFormatter struct{ title string }
+
+func (f emptyingFormatter) Format(st *StructuredText) {
+	if st.Title == f.title {
+		st.Artist, st.Title = "", ""
+	}
+}
 
 // The input-stage check runs no formatters, so text can still turn empty in executeUpdate.
 // The previous text must stay on air instead of being replaced with nothing.
 func TestFormatterEmptiedUpdateKeepsPreviousText(t *testing.T) {
-	router := NewMetadataRouter()
-	output := newMockOutput("output")
-	entry := &outputEntry{output: output, spec: OutputSpec{Formatters: []Formatter{emptyingFormatter{}}}}
-	entry.lastSent = "Artist - Song"
-
-	router.executeUpdate(output.GetName(), entry, "input", testMetadata("", "\U0001F3B5"), "test")
-	if len(output.sendChan) != 0 || entry.lastSent != "Artist - Song" {
-		t.Fatalf("empty text changed the output: sends=%d lastSent=%q", len(output.sendChan), entry.lastSent)
+	tests := []struct{ name, lastSent, currentInput string }{
+		{name: "before the first send"},
+		{name: "after a delivery", lastSent: "Artist - Song", currentInput: "previous"},
 	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			router := NewMetadataRouter()
+			output := newMockOutput("output")
+			entry := &outputEntry{output: output, spec: OutputSpec{Formatters: []Formatter{emptyingFormatter{"\U0001F3B5"}}}}
+			entry.lastSent, entry.currentInput = tt.lastSent, tt.currentInput
+
+			router.executeUpdate(output.GetName(), entry, "input", testMetadata("", "\U0001F3B5"), "test")
+			if len(output.sendChan) != 0 || entry.lastSent != tt.lastSent || entry.currentInput != tt.currentInput {
+				t.Fatalf("empty text changed the output: sends=%d lastSent=%q currentInput=%q",
+					len(output.sendChan), entry.lastSent, entry.currentInput)
+			}
+		})
+	}
+}
+
+// The emptied update replaces a waiting retry but sends nothing, so the text of the retry is
+// still missing when the emptied update expires.
+func TestFormatterEmptiedUpdateReplacingRetryIsFollowedByFallback(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		router := NewMetadataRouter()
+		primary, fallback := newMockInput("primary"), newMockInput("fallback")
+		primary.SetMetadata(testMetadata("", "Song"))
+		fallback.SetMetadata(testMetadata("", "Station Name"))
+		addInput(t, router, primary, InputSpec{})
+		addInput(t, router, fallback, InputSpec{})
+		output := newMockOutput("output")
+		failFor(output, time.Minute)
+		if err := router.AddOutput(output, OutputSpec{
+			Inputs:     []string{"primary", "fallback"},
+			Formatters: []Formatter{emptyingFormatter{"\U0001F3B5"}},
+			Timing:     OutputTiming{Delay: delaySeconds, FallbackDelay: fallbackSeconds},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := router.Start(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+
+		synctest.Sleep(10 * time.Second)
+		primary.SetMetadata(testMetadata("", "")) // the retries now belong to the fallback
+		synctest.Sleep(45 * time.Second)
+		primary.SetMetadata(expiringMetadata("\U0001F3B5"))
+
+		expectNoSend(t, output, trackLength+(delaySeconds+fallbackSeconds)*time.Second-time.Millisecond)
+		expectSent(t, output, "Station Name")
+	})
 }
 
 func TestWouldFiltersReject(t *testing.T) {

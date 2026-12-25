@@ -427,6 +427,8 @@ When the current input expires, the next available input is sent `delay + fallba
 
 Outputs with a delay of 10 seconds or more usually need no `fallbackDelay`, because the regular delay already covers typical gaps. Outputs with a short delay (such as RDS RadioText) should set a `fallbackDelay` of around 15 to 30 seconds, otherwise every gap between tracks briefly shows the fallback text.
 
+A failed delivery is sent again after 1 second. That wait doubles up to 30 seconds and ends when a send succeeds, a newer update arrives, or the input is no longer available. In that last case the output falls back after its usual delays, even if that is the text it showed before. A destination that processed an update but answered with an error or too late can therefore receive it more than once. Permanent errors, such as a wrong password, are retried in the same way. While a delivery keeps failing, the dashboard can already show its input as the current input of the output.
+
 `expires_at` is the optional deadline until which an input's metadata stays available, and it passes through every output unchanged. How it is set depends on the input:
 
 - dynamic input with `expiration.type` `"dynamic"`: the moment the update was received plus its duration, or plus `expiration.minutes` when the duration is missing or invalid
