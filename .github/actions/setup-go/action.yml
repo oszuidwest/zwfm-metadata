@@ -1,0 +1,30 @@
+---
+name: Set up Go
+description: Installs the Go version from go.mod and restores the module and build cache.
+
+runs:
+  using: composite
+  steps:
+    - id: go
+      uses: actions/setup-go@v7
+      with:
+        go-version-file: go.mod
+        # The built-in key ignores the runner image. Build results from another image
+        # are not reused, so a hit on an older cache still compiles everything again.
+        cache: false
+
+    - id: image
+      shell: bash
+      run: echo "version=$ImageVersion" >> "$GITHUB_OUTPUT"
+
+    # Each job has its own cache, because -race builds share nothing with the lint job.
+    # After a go.sum change the prefix still restores the standard library.
+    - uses: actions/cache@v6
+      with:
+        path: |
+          ~/go/pkg/mod
+          ~/.cache/go-build
+        key: "go-${{ github.job }}-${{ steps.image.outputs.version }}\
+          -${{ steps.go.outputs.go-version }}-${{ hashFiles('go.sum') }}"
+        restore-keys: |
+          go-${{ github.job }}-${{ steps.image.outputs.version }}-${{ steps.go.outputs.go-version }}-
