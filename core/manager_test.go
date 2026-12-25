@@ -801,6 +801,7 @@ func TestSlowFailingFallbackKeepsGrowingWaits(t *testing.T) {
 			if st.Title == "Station Name" {
 				sends = append(sends, time.Now())
 				output.sendErr = errors.New("destination unavailable")
+				fallback.SetMetadata(testMetadata("", "Station Name")) // as an input does on every poll
 				time.Sleep(10 * time.Second)
 			}
 		}
@@ -816,6 +817,37 @@ func TestSlowFailingFallbackKeepsGrowingWaits(t *testing.T) {
 		want := []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second}
 		if !slices.Equal(gaps, want) {
 			t.Fatalf("waits between sends = %v, want %v", gaps, want)
+		}
+	})
+}
+
+// The show expires while its send is failing. By then the next fallback, here with the same
+// text, is already queued.
+func TestRetryLeavesFallbackToAnotherInputQueued(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		show := testMetadata("", "Station Name")
+		show.ExpiresAt = new(time.Now().Add(trackLength + 2*time.Second))
+		router, primary, middle := newFallbackRouter(t, nil, expiringMetadata("Song"), show)
+		last := newMockInput("last")
+		last.SetMetadata(testMetadata("", "Station Name"))
+		addInput(t, router, last, InputSpec{})
+		output := newMockOutput("output")
+		sends := 0
+		output.beforeSend = func(*StructuredText) {
+			sends++
+			output.sendErr = nil
+			if sends == 2 { // the show
+				time.Sleep(4 * time.Second)
+				output.sendErr = errors.New("destination unavailable")
+			}
+		}
+		startRouter(t, router, output, OutputTiming{Delay: delaySeconds}, primary, middle, last)
+		expectSent(t, output, "Song")
+
+		// A check during the send queues it, so its delay does not start after that send.
+		st, ok := output.waitForSend(trackLength + (delaySeconds+3)*time.Second)
+		if !ok || st.Title != "Station Name" {
+			t.Fatalf("expected the next fallback within its usual delay, got %q", st.String())
 		}
 	})
 }

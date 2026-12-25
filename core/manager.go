@@ -556,7 +556,9 @@ func (mr *MetadataRouter) scheduleRetry(outputName string, entry *outputEntry, f
 	entry.currentInput = failed.inputName
 
 	// The expiration checker can have queued the same fallback again during a slow send.
-	if mr.stopped || (entry.pending != nil && entry.pending.metadata != failed.metadata) {
+	newer := entry.pending != nil && (entry.pending.inputName != failed.inputName ||
+		!entry.pending.metadata.sameContent(failed.metadata))
+	if mr.stopped || newer {
 		return
 	}
 
