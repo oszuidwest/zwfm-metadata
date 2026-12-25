@@ -562,12 +562,11 @@ func (mr *MetadataRouter) scheduleRetry(outputName string, entry *outputEntry, f
 		return
 	}
 
-	retry := *failed
-	retry.retryWait = min(max(2*failed.retryWait, time.Second), maxRetryWait)
-	retry.readyAt = time.Now().Add(retry.retryWait)
-	entry.pending = &retry
+	failed.retryWait = min(max(2*failed.retryWait, time.Second), maxRetryWait)
+	failed.readyAt = time.Now().Add(failed.retryWait)
+	entry.pending = failed
 
-	slog.Debug("Scheduled retry for output", "output", outputName, "wait", retry.retryWait)
+	slog.Debug("Scheduled retry for output", "output", outputName, "wait", failed.retryWait)
 }
 
 // updateDelay returns Delay, plus FallbackDelay when inputName ranks below the input
