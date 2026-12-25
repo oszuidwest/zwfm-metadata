@@ -9,13 +9,14 @@ runs:
       uses: actions/setup-go@v7
       with:
         go-version-file: go.mod
-        # The built-in key ignores the runner image. Build results from another image
-        # are not reused, so a hit on an older cache still compiles everything again.
+        # The built-in key ignores the runner image. Go does not reuse build results from
+        # another image, so a hit on an older cache still compiles everything again.
         cache: false
 
     - id: image
       shell: bash
-      run: echo "version=$ImageVersion" >> "$GITHUB_OUTPUT"
+      # 20261214.36.1 becomes 20261214. Images from the same date share build results.
+      run: echo "date=${ImageVersion%%.*}" >> "$GITHUB_OUTPUT"
 
     # Each job has its own cache, because -race builds share nothing with the lint job.
     # After a go.sum change the prefix still restores the standard library.
@@ -24,7 +25,7 @@ runs:
         path: |
           ~/go/pkg/mod
           ~/.cache/go-build
-        key: "go-${{ github.job }}-${{ steps.image.outputs.version }}\
+        key: "go-${{ github.job }}-${{ steps.image.outputs.date }}\
           -${{ steps.go.outputs.go-version }}-${{ hashFiles('go.sum') }}"
         restore-keys: |
-          go-${{ github.job }}-${{ steps.image.outputs.version }}-${{ steps.go.outputs.go-version }}-
+          go-${{ github.job }}-${{ steps.image.outputs.date }}-${{ steps.go.outputs.go-version }}-

@@ -21,6 +21,10 @@ on:
   pull_request:
     branches: ['main']
     paths: *ci_paths
+  # Pull requests can only read caches from main. The runner image changes about once a
+  # week, so this keeps a cache for the current image ready.
+  schedule:
+    - cron: '0 3 * * *'
 
 permissions:
   contents: read
