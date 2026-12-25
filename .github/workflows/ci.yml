@@ -1,6 +1,4 @@
 ---
-# Runs the same checks as go-ci.yml in oszuidwest/.github-templates, but with the tests
-# and the static checks in parallel and with a build cache that survives go.sum changes.
 name: CI
 
 on:
@@ -17,91 +15,15 @@ on:
       - 'bun.lock'
       - 'biome.json'
       - '.github/workflows/ci.yml'
-      - '.github/actions/**'
   pull_request:
     branches: ['main']
     paths: *ci_paths
-  # Pull requests can only read caches from main. The runner image changes about once a
-  # week, so this keeps a cache for the current image ready.
-  schedule:
-    - cron: '0 3 * * *'
 
 permissions:
   contents: read
 
 jobs:
-  test:
-    name: Test
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-
-      - uses: ./.github/actions/setup-go
-
-      - name: Run tests
-        run: go test -race -shuffle=on -v ./...
-
-  lint:
-    name: Lint
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-
-      # tools/go.mod holds the shared versions of deadcode and govulncheck.
-      - name: Checkout central tool pins
-        uses: actions/checkout@v7
-        with:
-          repository: oszuidwest/.github-templates
-          ref: v3
-          path: .tool-pins
-          sparse-checkout: tools
-          sparse-checkout-cone-mode: false
-
-      - uses: ./.github/actions/setup-go
-
-      - name: Run go vet
-        run: go vet ./...
-
-      - name: Check formatting
-        run: |
-          go fmt ./...
-          git diff --exit-code
-
-      - name: Run golangci-lint
-        uses: golangci/golangci-lint-action@v9
-        with:
-          version: v2.15.0
-          args: --timeout=5m
-
-      - name: Install deadcode and govulncheck
-        run: |
-          version() { go -C .tool-pins/tools list -m -f '{{.Version}}' "$1"; }
-          go install "golang.org/x/tools/cmd/deadcode@$(version golang.org/x/tools)"
-          go install "golang.org/x/vuln/cmd/govulncheck@$(version golang.org/x/vuln)"
-
-      # -test counts tests as callers, so code that only platform-tagged files and tests
-      # reach is not reported.
-      - name: Check for dead code
-        run: |
-          deadcode_output=$(deadcode -test ./...)
-          if [ -n "$deadcode_output" ]; then
-            echo "$deadcode_output"
-            exit 1
-          fi
-
-      - name: Run govulncheck
-        run: govulncheck ./...
-
-  frontend:
-    name: Frontend
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-
-      - uses: oven-sh/setup-bun@v2
-
-      - name: Install dependencies
-        run: bun install --frozen-lockfile
-
-      - name: Lint
-        run: bun run lint
+  ci:
+    uses: oszuidwest/.github-templates/.github/workflows/go-ci.yml@v3
+    with:
+      enable-frontend: true
