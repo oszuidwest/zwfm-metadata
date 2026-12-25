@@ -183,6 +183,8 @@ Polls external APIs
 - `expiryKey` (optional) - Dot-notation path to the expiry value in the JSON response. When set, the expiry is parsed and used for metadata expiration. When the expiry is reached, polling occurs immediately in addition to regular interval polling.
 - `expiryFormat` (optional) - Go reference-time layout used to parse the expiry value, for example `"2006-01-02T15:04:05Z07:00"`. Omit it to use RFC3339.
 
+When a poll leaves the input without current metadata (the track has expired, the title is empty, or no poll has succeeded yet), the input polls again after 1, 2, 4, 8, ... seconds, as long as that wait is shorter than `pollingInterval`. With an interval of 30 seconds that is at most 5 extra requests. After that only the regular interval remains until there is a new track.
+
 Redirects are not followed. A 3xx response counts as a failed poll, so set `url` to the final address.
 
 ### Text Input
