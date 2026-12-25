@@ -1,10 +1,6 @@
-const previousData = {
-    inputs: {},
-    outputs: {},
-    stats: {},
-};
+const previousStats = {};
 
-// Card and serialized data per container and name.
+// The card and its data for every name that was shown, per container.
 const renderedCards = {
     'inputs-grid': new Map(),
     'outputs-grid': new Map(),
@@ -200,7 +196,7 @@ function updateStatistics(data) {
 
     for (const [id, newValue] of Object.entries(stats)) {
         const element = document.getElementById(id);
-        const oldValue = previousData.stats[id];
+        const oldValue = previousStats[id];
 
         element.textContent = newValue;
 
@@ -208,7 +204,7 @@ function updateStatistics(data) {
             animateCardChange(element.parentElement);
         }
 
-        previousData.stats[id] = newValue;
+        previousStats[id] = newValue;
     }
 }
 
@@ -312,8 +308,7 @@ function appendIfPresent(parent, element) {
     }
 }
 
-function buildInputCard(input) {
-    const prevInput = previousData.inputs[input.name];
+function buildInputCard(input, prevInput) {
     const hasChanged = hasDataChanged(input, prevInput, ['status', 'metadata']);
 
     const { card, body } = createMetadataCard(
@@ -345,44 +340,28 @@ function buildInputCard(input) {
 // Rebuilds only the cards whose data changed. The others stay in the page
 // untouched, which keeps their layout and any text selected in them.
 function updateCards(containerId, items, buildCard) {
-    const previous = renderedCards[containerId];
-    const current = new Map();
-    for (const item of items) {
+    const rendered = renderedCards[containerId];
+    const cards = items.map((item) => {
         const json = JSON.stringify(item);
-        const old = previous.get(item.name);
-        current.set(
-            item.name,
-            old?.json === json ? old : { json, card: buildCard(item) },
-        );
-    }
-    renderedCards[containerId] = current;
+        const old = rendered.get(item.name);
+        if (old?.json === json) {
+            return old.card;
+        }
+        const card = buildCard(item, old?.item);
+        old?.card.replaceWith(card);
+        rendered.set(item.name, { item, json, card });
+        return card;
+    });
 
+    // The list itself only changes on the first message and after a restart
+    // with another config.
     const container = document.getElementById(containerId);
-    const cards = new Set(Array.from(current.values(), ({ card }) => card));
-    for (const node of Array.from(container.childNodes)) {
-        if (!cards.has(node)) {
-            node.remove();
-        }
-    }
-
-    let next = container.firstChild;
-    for (const card of cards) {
-        if (card === next) {
-            next = next.nextSibling;
-        } else {
-            container.insertBefore(card, next);
-        }
-    }
-}
-
-function updateInputCards(inputs) {
-    updateCards('inputs-grid', inputs, buildInputCard);
-
-    for (const input of inputs) {
-        previousData.inputs[input.name] = {
-            status: input.status,
-            metadata: input.metadata,
-        };
+    const shown = container.children;
+    if (
+        shown.length !== cards.length ||
+        cards.some((card, i) => card !== shown[i])
+    ) {
+        container.replaceChildren(...cards);
     }
 }
 
@@ -396,8 +375,7 @@ function buildStatColumn(label, value, valueClass) {
     return col;
 }
 
-function buildOutputCard(output) {
-    const prevOutput = previousData.outputs[output.name];
+function buildOutputCard(output, prevOutput) {
     const hasChanged = hasDataChanged(output, prevOutput, ['currentInput']);
 
     const { card, body } = createMetadataCard(
@@ -451,24 +429,14 @@ function buildOutputCard(output) {
     return card;
 }
 
-function updateOutputCards(outputs) {
-    updateCards('outputs-grid', outputs, buildOutputCard);
-
-    for (const output of outputs) {
-        previousData.outputs[output.name] = {
-            currentInput: output.currentInput,
-        };
-    }
-}
-
 function processDashboardUpdate(data) {
     if (!data) {
         return;
     }
 
     updateStatistics(data);
-    updateInputCards(data.inputs);
-    updateOutputCards(data.outputs);
+    updateCards('inputs-grid', data.inputs, buildInputCard);
+    updateCards('outputs-grid', data.outputs, buildOutputCard);
 }
 
 updateConnectionStatus('connecting');
