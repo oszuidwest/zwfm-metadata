@@ -7,8 +7,6 @@ import (
 	"unicode/utf8"
 
 	"golang.org/x/net/html"
-	"golang.org/x/text/runes"
-	"golang.org/x/text/transform"
 	"golang.org/x/text/unicode/norm"
 	"zwfm-metadata/core"
 )
@@ -45,14 +43,7 @@ var multiCharMappings = map[rune]string{
 	'ǅ': "Dz", 'ǆ': "dz", 'Ǆ': "DZ",
 }
 
-var multiCharReplacer = func() *strings.Replacer {
-	pairs := make([]string, 0, 2*len(multiCharMappings))
-	for r, mapped := range multiCharMappings {
-		pairs = append(pairs, string(r), mapped)
-	}
-	return strings.NewReplacer(pairs...)
-}()
-
+// nonASCIIToASCII maps characters that NFD does not split into a base letter and marks.
 var nonASCIIToASCII = map[rune]rune{
 	// Punctuation
 	'‘': '\'', '’': '\'', '‚': '\'', '‛': '\'',
@@ -61,42 +52,19 @@ var nonASCIIToASCII = map[rune]rune{
 	// Spaces
 	'\u00a0': ' ', '\u2002': ' ', '\u2003': ' ', '\u2009': ' ', '\u200a': ' ', '\u202f': ' ',
 	// Nordic/Scandinavian
-	'ø': 'o', 'Ø': 'O', 'å': 'a', 'Å': 'A',
+	'ø': 'o', 'Ø': 'O',
 	// Icelandic
 	'ð': 'd', 'Ð': 'D',
 	// Slavic/Vietnamese
 	'ł': 'l', 'Ł': 'L', 'đ': 'd', 'Đ': 'D', 'ħ': 'h', 'Ħ': 'H',
 	// Turkish
-	'ı': 'i', 'İ': 'I', 'ş': 's', 'Ş': 'S', 'ğ': 'g', 'Ğ': 'G',
+	'ı': 'i',
 	// Catalan
 	'ŀ': 'l', 'Ŀ': 'L',
-	// Welsh
-	'ŵ': 'w', 'Ŵ': 'W', 'ŷ': 'y', 'Ŷ': 'Y',
-	// Romanian/Latvian
-	'ț': 't', 'Ț': 'T', 'ș': 's', 'Ș': 'S',
-	'ģ': 'g', 'Ģ': 'G', 'ķ': 'k', 'Ķ': 'K',
-	'ļ': 'l', 'Ļ': 'L', 'ņ': 'n', 'Ņ': 'N', 'ŗ': 'r', 'Ŗ': 'R',
-	// Czech/Slovak
-	'ď': 'd', 'Ď': 'D', 'ť': 't', 'Ť': 'T',
-	'ň': 'n', 'Ň': 'N', 'ř': 'r', 'Ř': 'R', 'ů': 'u', 'Ů': 'U',
-	// Estonian
-	'õ': 'o', 'Õ': 'O',
-	// Hungarian
-	'ő': 'o', 'Ő': 'O', 'ű': 'u', 'Ű': 'U',
 	// Sami
 	'ŋ': 'n', 'Ŋ': 'N', 'ŧ': 't', 'Ŧ': 'T',
-	// Esperanto
-	'ĉ': 'c', 'Ĉ': 'C', 'ĝ': 'g', 'Ĝ': 'G',
-	'ĥ': 'h', 'Ĥ': 'H', 'ĵ': 'j', 'Ĵ': 'J',
-	'ŝ': 's', 'Ŝ': 'S', 'ŭ': 'u', 'Ŭ': 'U',
-	// Spanish/Basque
-	'ñ': 'n', 'Ñ': 'N',
 	// Additional stroke variants
 	'ƀ': 'b', 'Ƀ': 'B', 'ɉ': 'j', 'Ɉ': 'J', 'ƶ': 'z', 'Ƶ': 'Z',
-	// Latin Extended Additional
-	'ḃ': 'b', 'Ḃ': 'B', 'ḋ': 'd', 'Ḋ': 'D',
-	'ḟ': 'f', 'Ḟ': 'F', 'ṁ': 'm', 'Ṁ': 'M',
-	'ṗ': 'p', 'Ṗ': 'P', 'ṡ': 's', 'Ṡ': 'S', 'ṫ': 't', 'Ṫ': 'T',
 }
 
 // RDSFormatter formats metadata for RDS RadioText display with 64-character limit.
@@ -239,59 +207,35 @@ func extractText(n *html.Node) string {
 	return result.String()
 }
 
-// filterVisibleText keeps printable ASCII and rdsCharset, turning line breaks and tabs
-// into spaces.
+// filterVisibleText keeps printable ASCII and rdsCharset, turns line breaks and tabs into
+// spaces, and transliterates the rest per character.
 func filterVisibleText(text string) string {
-	visible := strings.Map(func(r rune) rune {
-		switch {
-		case r >= 32 && r <= 126, strings.ContainsRune(rdsCharset, r):
-			return r
-		case r == '\n', r == '\r', r == '\t':
-			return ' '
-		default:
-			return -1
-		}
-	}, toRDSCharset(text))
-
-	return strings.TrimSpace(visible)
-}
-
-// toRDSCharset keeps what rdsCharset holds and transliterates the rest per character.
-func toRDSCharset(text string) string {
 	var b strings.Builder
 	for _, r := range norm.NFC.String(text) {
-		if r <= 127 || strings.ContainsRune(rdsCharset, r) {
+		switch {
+		case r >= 32 && r <= 126, strings.ContainsRune(rdsCharset, r):
 			b.WriteRune(r)
-		} else {
-			b.WriteString(transliterateToASCII(string(r)))
+		case r == '\n', r == '\r', r == '\t':
+			b.WriteByte(' ')
+		case r > 127:
+			writeASCII(&b, r)
 		}
 	}
-	return b.String()
+	return strings.TrimSpace(b.String())
 }
 
-func transliterateToASCII(text string) string {
-	text = multiCharReplacer.Replace(text)
-
-	t := transform.Chain(
-		norm.NFD,
-		runes.Remove(runes.In(unicode.Mn)),
-		runes.Map(mapNonASCIIToASCII),
-	)
-
-	result, _, err := transform.String(t, text)
-	if err != nil {
-		return text
+// writeASCII writes the ASCII spelling of r, or nothing when it has none. NFD splits an
+// accented letter, and only the base letter has a mapping.
+func writeASCII(b *strings.Builder, r rune) {
+	if mapped, ok := multiCharMappings[r]; ok {
+		b.WriteString(mapped)
+		return
 	}
-
-	return result
-}
-
-func mapNonASCIIToASCII(r rune) rune {
-	if r <= 127 {
-		return r
+	for _, c := range norm.NFD.String(string(r)) {
+		if c <= 127 {
+			b.WriteRune(c)
+		} else if mapped, ok := nonASCIIToASCII[c]; ok {
+			b.WriteRune(mapped)
+		}
 	}
-	if mapped, ok := nonASCIIToASCII[r]; ok {
-		return mapped
-	}
-	return -1
 }

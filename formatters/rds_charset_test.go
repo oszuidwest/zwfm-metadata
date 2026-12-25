@@ -21,6 +21,7 @@ func TestRDSFormatterCharacters(t *testing.T) {
 		{name: "transliterates letters outside the table", in: "Łódź Ñandú ą", want: "Lódź Ñandú a"},
 		{name: "transliterates letters sent with the wrong code", in: "ð ŷ ı", want: "d y i"},
 		{name: "drops what has no mapping", in: "Кино 日本 🎵 end", want: "end"},
+		{name: "drops control characters", in: "a\x07b\x7fc", want: "abc"},
 		{name: "keeps table symbols", in: "£5 20° §", want: "£5 20° §"},
 		{name: "splits digraph letters by case", in: "\u01c8 \u01c9 \u01cb \u01cc \u01c5 \u01c6", want: "Lj lj Nj nj Dz dz"},
 		{name: "plain apostrophes", in: "Don\u2019t \u2018Stop\u2019 \u201aa\u201b", want: "Don't 'Stop' 'a'"},
@@ -41,5 +42,18 @@ func TestRDSFormatterCharacters(t *testing.T) {
 				t.Errorf("Title = %q, want %q", st.Title, tt.want)
 			}
 		})
+	}
+}
+
+func TestRDSFormatterAllocationsPerCharacter(t *testing.T) {
+	const chars = 100
+	title := strings.Repeat("Ж", chars)
+
+	allocs := testing.AllocsPerRun(10, func() {
+		new(RDSFormatter).Format(core.NewStructuredText(&core.Metadata{Title: title}))
+	})
+
+	if allocs > 5*chars {
+		t.Errorf("formatting %d characters outside the RDS set took %.0f allocations, want at most 5 each", chars, allocs)
 	}
 }
