@@ -1,7 +1,9 @@
-const previousData = {
-    inputs: {},
-    outputs: {},
-    stats: {},
+const previousStats = {};
+
+// The card and its data for every name that was shown, per container.
+const renderedCards = {
+    'inputs-grid': new Map(),
+    'outputs-grid': new Map(),
 };
 
 let ws = null;
@@ -194,7 +196,7 @@ function updateStatistics(data) {
 
     for (const [id, newValue] of Object.entries(stats)) {
         const element = document.getElementById(id);
-        const oldValue = previousData.stats[id];
+        const oldValue = previousStats[id];
 
         element.textContent = newValue;
 
@@ -202,7 +204,7 @@ function updateStatistics(data) {
             animateCardChange(element.parentElement);
         }
 
-        previousData.stats[id] = newValue;
+        previousStats[id] = newValue;
     }
 }
 
@@ -306,8 +308,7 @@ function appendIfPresent(parent, element) {
     }
 }
 
-function buildInputCard(input) {
-    const prevInput = previousData.inputs[input.name];
+function buildInputCard(input, prevInput) {
     const hasChanged = hasDataChanged(input, prevInput, ['status', 'metadata']);
 
     const { card, body } = createMetadataCard(
@@ -336,15 +337,31 @@ function buildInputCard(input) {
     return card;
 }
 
-function updateInputCards(inputs) {
-    const container = document.getElementById('inputs-grid');
-    container.replaceChildren(...inputs.map(buildInputCard));
+// Rebuilds only the cards whose data changed. The others keep their layout and
+// any text selected in them.
+function updateCards(containerId, items, buildCard) {
+    const rendered = renderedCards[containerId];
+    const cards = items.map((item) => {
+        const json = JSON.stringify(item);
+        const old = rendered.get(item.name);
+        if (old?.json === json) {
+            return old.card;
+        }
+        const card = buildCard(item, old?.item);
+        old?.card.replaceWith(card);
+        rendered.set(item.name, { item, json, card });
+        return card;
+    });
 
-    for (const input of inputs) {
-        previousData.inputs[input.name] = {
-            status: input.status,
-            metadata: input.metadata,
-        };
+    // Refilling detaches every card, so only do it when the list itself changed:
+    // on the first message and after a restart with another config.
+    const container = document.getElementById(containerId);
+    const shown = container.children;
+    if (
+        shown.length !== cards.length ||
+        cards.some((card, i) => card !== shown[i])
+    ) {
+        container.replaceChildren(...cards);
     }
 }
 
@@ -358,8 +375,7 @@ function buildStatColumn(label, value, valueClass) {
     return col;
 }
 
-function buildOutputCard(output) {
-    const prevOutput = previousData.outputs[output.name];
+function buildOutputCard(output, prevOutput) {
     const hasChanged = hasDataChanged(output, prevOutput, ['currentInput']);
 
     const { card, body } = createMetadataCard(
@@ -413,25 +429,14 @@ function buildOutputCard(output) {
     return card;
 }
 
-function updateOutputCards(outputs) {
-    const container = document.getElementById('outputs-grid');
-    container.replaceChildren(...outputs.map(buildOutputCard));
-
-    for (const output of outputs) {
-        previousData.outputs[output.name] = {
-            currentInput: output.currentInput,
-        };
-    }
-}
-
 function processDashboardUpdate(data) {
     if (!data) {
         return;
     }
 
     updateStatistics(data);
-    updateInputCards(data.inputs);
-    updateOutputCards(data.outputs);
+    updateCards('inputs-grid', data.inputs, buildInputCard);
+    updateCards('outputs-grid', data.outputs, buildOutputCard);
 }
 
 updateConnectionStatus('connecting');
