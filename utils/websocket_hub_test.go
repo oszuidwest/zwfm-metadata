@@ -233,12 +233,15 @@ func TestWebSocketHubBroadcastMarshalFailure(t *testing.T) {
 
 	waitForClientCount(t, hub, 1, time.Second)
 
-	// Channels cannot be marshaled to JSON. Broadcast should return
-	// without panicking or disconnecting any client.
+	// Channels cannot be marshaled to JSON. The client must see nothing of the failure
+	// and still receive the next message.
 	hub.Broadcast(make(chan int))
+	hub.Broadcast("next")
 
-	if got := hub.ClientCount(); got != 1 {
-		t.Fatalf("ClientCount() = %d after marshal failure, want 1", got)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if _, msg, err := conn.Read(ctx); err != nil || string(msg) != `"next"` {
+		t.Fatalf("Read() = %q, %v, want the next message", msg, err)
 	}
 }
 
