@@ -120,6 +120,7 @@ function establishWebSocketConnection() {
     restartSilenceTimer();
 
     ws.onopen = () => {
+        // After a slow handshake, the first message still gets the full timeout.
         restartSilenceTimer();
         reconnectDelay = 1000;
         updateConnectionStatus('connected');
