@@ -9,6 +9,11 @@ let reconnectTimeout = null;
 let reconnectDelay = 1000;
 const maxReconnectDelay = 30000;
 
+// The server sends something at least every 10 seconds, so a longer silence means
+// a dead connection. The browser itself can take minutes to report that.
+let silenceTimer = null;
+const silenceTimeout = 25000;
+
 function el(tag, className, textContent) {
     const element = document.createElement(tag);
     if (className) {
@@ -112,29 +117,47 @@ function establishWebSocketConnection() {
     const wsUrl = `${protocol}//${window.location.host}/ws/dashboard`;
 
     ws = new WebSocket(wsUrl);
+    restartSilenceTimer();
 
     ws.onopen = () => {
+        restartSilenceTimer();
         reconnectDelay = 1000;
         updateConnectionStatus('connected');
     };
 
     ws.onmessage = (event) => {
+        restartSilenceTimer();
         const data = JSON.parse(event.data);
-        processDashboardUpdate(data);
-    };
-
-    ws.onclose = () => {
-        updateConnectionStatus('disconnected');
-
-        if (reconnectTimeout) {
-            clearTimeout(reconnectTimeout);
+        if (data.type !== 'heartbeat') {
+            processDashboardUpdate(data);
         }
-        reconnectTimeout = setTimeout(() => {
-            updateConnectionStatus('connecting');
-            establishWebSocketConnection();
-            reconnectDelay = Math.min(reconnectDelay * 2, maxReconnectDelay);
-        }, reconnectDelay);
     };
+
+    ws.onclose = handleDisconnect;
+}
+
+function restartSilenceTimer() {
+    clearTimeout(silenceTimer);
+    silenceTimer = setTimeout(() => {
+        // On a dead connection the close event comes much later, so do not wait for it.
+        ws.onclose = null;
+        ws.close();
+        handleDisconnect();
+    }, silenceTimeout);
+}
+
+function handleDisconnect() {
+    clearTimeout(silenceTimer);
+    updateConnectionStatus('disconnected');
+
+    if (reconnectTimeout) {
+        clearTimeout(reconnectTimeout);
+    }
+    reconnectTimeout = setTimeout(() => {
+        updateConnectionStatus('connecting');
+        establishWebSocketConnection();
+        reconnectDelay = Math.min(reconnectDelay * 2, maxReconnectDelay);
+    }, reconnectDelay);
 }
 
 function updateConnectionStatus(status) {
