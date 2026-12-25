@@ -77,16 +77,13 @@ func TestIdleDashboardGetsHeartbeatWellWithinSilenceTimeout(t *testing.T) {
 		}
 		start := time.Now()
 
-		// The page may miss one heartbeat without dropping the connection.
-		if err := client.SetReadDeadline(start.Add(silenceTimeout / 2)); err != nil {
-			t.Fatal(err)
-		}
 		n, err := client.Read(frame)
 		if err != nil {
-			t.Fatalf("no message within %v: %v", silenceTimeout/2, err)
+			t.Fatalf("read next message: %v", err)
 		}
-		if !bytes.Contains(frame[:n], []byte(`{"type":"heartbeat"}`)) {
-			t.Fatalf("message after %v = %q, want a heartbeat", time.Since(start), frame[:n])
+		// The page may miss one heartbeat without dropping the connection.
+		if idle := time.Since(start); idle > silenceTimeout/2 || !bytes.Contains(frame[:n], []byte(`{"type":"heartbeat"}`)) {
+			t.Fatalf("message after %v = %q, want a heartbeat within %v", idle, frame[:n], silenceTimeout/2)
 		}
 	})
 }

@@ -5,7 +5,6 @@ const previousData = {
 };
 
 let ws = null;
-let reconnectTimeout = null;
 let reconnectDelay = 1000;
 const maxReconnectDelay = 30000;
 
@@ -150,10 +149,7 @@ function handleDisconnect() {
     clearTimeout(silenceTimer);
     updateConnectionStatus('disconnected');
 
-    if (reconnectTimeout) {
-        clearTimeout(reconnectTimeout);
-    }
-    reconnectTimeout = setTimeout(() => {
+    setTimeout(() => {
         updateConnectionStatus('connecting');
         establishWebSocketConnection();
         reconnectDelay = Math.min(reconnectDelay * 2, maxReconnectDelay);
