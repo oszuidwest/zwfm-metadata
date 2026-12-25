@@ -30,7 +30,7 @@ func TestRunHealthcheck(t *testing.T) {
 		},
 		{
 			name:    "redirect status",
-			status:  http.StatusTemporaryRedirect,
+			status:  http.StatusMultipleChoices,
 			wantErr: true,
 		},
 		{

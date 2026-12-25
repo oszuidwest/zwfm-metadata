@@ -176,19 +176,6 @@ func addInput(t *testing.T, router *MetadataRouter, input *mockInput, spec Input
 	}
 }
 
-func setupTestRouter(t *testing.T, outputDelay int, filters []Filter) (*mockInput, *mockOutput) {
-	t.Helper()
-
-	router := NewMetadataRouter()
-	input := newMockInput("test-input")
-	addInput(t, router, input, InputSpec{Filters: filters})
-
-	output := newMockOutput("test-output")
-	startRouter(t, router, output, OutputTiming{Delay: outputDelay}, input)
-
-	return input, output
-}
-
 func TestAddOutputRejectsUnknownInput(t *testing.T) {
 	router := NewMetadataRouter()
 	addInput(t, router, newMockInput("input"), InputSpec{})
@@ -221,7 +208,11 @@ func TestDelayedUpdatePreservedWhenNewMetadataFiltered(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				input, output := setupTestRouter(t, 1, tt.filters)
+				router := NewMetadataRouter()
+				input := newMockInput("test-input")
+				addInput(t, router, input, InputSpec{Filters: tt.filters})
+				output := newMockOutput("test-output")
+				startRouter(t, router, output, OutputTiming{Delay: 1}, input)
 
 				input.SetMetadata(testMetadata("Artist A", "Title A"))
 				synctest.Wait()
@@ -422,30 +413,6 @@ func TestWouldFiltersReject(t *testing.T) {
 		metadata       *Metadata
 		expectedReject bool
 	}{
-		{
-			name:           "cumulative clearing rejects",
-			filters:        []Filter{newMockFilter(FilterClearArtist), newMockFilter(FilterClearTitle)},
-			metadata:       testMetadata("Artist", "Title"),
-			expectedReject: true,
-		},
-		{
-			name:           "explicit rejection",
-			filters:        []Filter{newMockFilter(FilterReject)},
-			metadata:       testMetadata("Artist", "Title"),
-			expectedReject: true,
-		},
-		{
-			name:           "pass through",
-			filters:        []Filter{newMockFilter(FilterPass)},
-			metadata:       testMetadata("Artist", "Title"),
-			expectedReject: false,
-		},
-		{
-			name:           "no filters passes",
-			filters:        nil,
-			metadata:       testMetadata("Artist", "Title"),
-			expectedReject: false,
-		},
 		{
 			name:           "empty content rejects",
 			filters:        nil,

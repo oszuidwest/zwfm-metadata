@@ -68,35 +68,39 @@ func TestWebSocketHubBroadcastSerializesWithOnConnectWriter(t *testing.T) {
 	waitForClientCount(t, hub, 1, time.Second)
 
 	const broadcasts = 20
-	expectedIDs := make(map[string]struct{}, broadcasts)
+	expectedIDs := make(map[string]bool, broadcasts)
 	start := make(chan struct{})
 	var wg sync.WaitGroup
 
 	for i := range broadcasts {
 		id := fmt.Sprintf("on-connect-race-%d", i)
-		expectedIDs[id] = struct{}{}
+		expectedIDs[id] = true
 
-		wg.Add(1)
-		go func(messageID string) {
-			defer wg.Done()
+		wg.Go(func() {
 			<-start
 			hub.Broadcast(map[string]any{
-				"id":   messageID,
+				"id":   id,
 				"kind": "broadcast",
 			})
-		}(id)
+		})
 	}
 
 	close(start)
 	wg.Wait()
 
 	received := waitForMessages(t, messages, broadcasts+1, 5*time.Second)
-	assertMessageIDs(t, received, expectedIDs)
 
 	// The onConnect message must be first: it is enqueued before the client
 	// becomes visible to Broadcast, so no broadcast can precede it.
 	if kind, _ := received[0]["kind"].(string); kind != "initial" {
 		t.Fatal("expected onConnect message to be delivered first")
+	}
+	for _, message := range received[1:] {
+		id, _ := message["id"].(string)
+		if message["kind"] != "broadcast" || !expectedIDs[id] {
+			t.Fatalf("unexpected or duplicate broadcast: %#v", message)
+		}
+		delete(expectedIDs, id)
 	}
 
 	if got := hub.ClientCount(); got != 1 {
@@ -510,34 +514,4 @@ func waitForMessages(t *testing.T, messages <-chan map[string]any, want int, tim
 	}
 
 	return received
-}
-
-func assertMessageIDs(t *testing.T, messages []map[string]any, wantIDs map[string]struct{}) {
-	t.Helper()
-
-	receivedIDs := make(map[string]struct{}, len(messages))
-
-	for _, message := range messages {
-		kind, _ := message["kind"].(string)
-		if kind != "broadcast" {
-			continue
-		}
-
-		id, ok := message["id"].(string)
-		if !ok {
-			t.Fatalf("broadcast message missing string id: %#v", message)
-		}
-
-		receivedIDs[id] = struct{}{}
-	}
-
-	if len(receivedIDs) != len(wantIDs) {
-		t.Fatalf("received %d broadcast IDs, want %d", len(receivedIDs), len(wantIDs))
-	}
-
-	for id := range wantIDs {
-		if _, ok := receivedIDs[id]; !ok {
-			t.Fatalf("missing broadcast message id %q", id)
-		}
-	}
 }
