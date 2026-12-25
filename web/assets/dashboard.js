@@ -115,6 +115,7 @@ function establishWebSocketConnection() {
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const wsUrl = `${protocol}//${window.location.host}/ws/dashboard`;
 
+    updateConnectionStatus('connecting');
     ws = new WebSocket(wsUrl);
     restartSilenceTimer();
 
@@ -147,7 +148,6 @@ function handleDisconnect() {
     updateConnectionStatus('disconnected');
 
     setTimeout(() => {
-        updateConnectionStatus('connecting');
         establishWebSocketConnection();
         reconnectDelay = Math.min(reconnectDelay * 2, maxReconnectDelay);
     }, reconnectDelay);
@@ -450,6 +450,5 @@ function processDashboardUpdate(data) {
     updateOutputCards(data.outputs);
 }
 
-updateConnectionStatus('connecting');
 establishWebSocketConnection();
 setInterval(refreshRelativeTimes, 1000);
