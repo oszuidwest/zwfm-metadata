@@ -4,6 +4,12 @@ const previousData = {
     stats: {},
 };
 
+// Card and serialized data per container and name.
+const renderedCards = {
+    'inputs-grid': new Map(),
+    'outputs-grid': new Map(),
+};
+
 let ws = null;
 let reconnectTimeout = null;
 let reconnectDelay = 1000;
@@ -336,9 +342,41 @@ function buildInputCard(input) {
     return card;
 }
 
+// Rebuilds only the cards whose data changed. The others stay in the page
+// untouched, which keeps their layout and any text selected in them.
+function updateCards(containerId, items, buildCard) {
+    const previous = renderedCards[containerId];
+    const current = new Map();
+    for (const item of items) {
+        const json = JSON.stringify(item);
+        const old = previous.get(item.name);
+        current.set(
+            item.name,
+            old?.json === json ? old : { json, card: buildCard(item) },
+        );
+    }
+    renderedCards[containerId] = current;
+
+    const container = document.getElementById(containerId);
+    const cards = new Set(Array.from(current.values(), ({ card }) => card));
+    for (const node of Array.from(container.childNodes)) {
+        if (!cards.has(node)) {
+            node.remove();
+        }
+    }
+
+    let next = container.firstChild;
+    for (const card of cards) {
+        if (card === next) {
+            next = next.nextSibling;
+        } else {
+            container.insertBefore(card, next);
+        }
+    }
+}
+
 function updateInputCards(inputs) {
-    const container = document.getElementById('inputs-grid');
-    container.replaceChildren(...inputs.map(buildInputCard));
+    updateCards('inputs-grid', inputs, buildInputCard);
 
     for (const input of inputs) {
         previousData.inputs[input.name] = {
@@ -414,8 +452,7 @@ function buildOutputCard(output) {
 }
 
 function updateOutputCards(outputs) {
-    const container = document.getElementById('outputs-grid');
-    container.replaceChildren(...outputs.map(buildOutputCard));
+    updateCards('outputs-grid', outputs, buildOutputCard);
 
     for (const output of outputs) {
         previousData.outputs[output.name] = {
