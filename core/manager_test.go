@@ -750,6 +750,34 @@ func TestFailedSongKeepsTimingOfNextFallbacks(t *testing.T) {
 	}
 }
 
+// A refresh that only extends the expiry gives no notification of its own. The earlier one
+// can be handled when its own expiry has passed.
+func TestLateNotificationOfRefreshedInputIsScheduled(t *testing.T) {
+	tests := []struct {
+		name    string
+		primary *Metadata
+	}{
+		{name: "highest input"},
+		{name: "correction below rejected metadata", primary: testMetadata("", "JINGLE")},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			router, _, _ := newFallbackRouter(t, rejectJingles(), tt.primary, expiringIn("Song", time.Hour))
+			if err := router.AddOutput(newMockOutput("output"), OutputSpec{Inputs: []string{"primary", "fallback"}}); err != nil {
+				t.Fatal(err)
+			}
+			entry := router.outputs["output"]
+			entry.unsettled = "fallback"
+
+			router.scheduleInputChangeUpdates("fallback", expiringIn("Song", -time.Second))
+			if entry.pending == nil {
+				t.Fatal("the update of an available input was dropped")
+			}
+		})
+	}
+}
+
 // Only a retry is dropped when its track expires: with a delay, the audio is still to come.
 func TestTrackShorterThanDelayIsStillSent(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -852,6 +880,72 @@ func TestCancellationDuringFailingSendQueuesNoRetry(t *testing.T) {
 	})
 }
 
+type formatterFunc func(*StructuredText)
+
+func (f formatterFunc) Format(st *StructuredText) { f(st) }
+
+// Formatting a text takes time, in which its update can be replaced or cancelled.
+func TestChangeWhileFormatting(t *testing.T) {
+	tests := []struct {
+		name   string
+		change func(primary, fallback *mockInput, cancel func())
+		want   []string
+	}{
+		{
+			name:   "newer song",
+			change: func(primary, _ *mockInput, _ func()) { primary.SetMetadata(testMetadata("", "Next Song")) },
+			want:   []string{"Next Song"},
+		},
+		{
+			name:   "failed lower input",
+			change: func(_, fallback *mockInput, _ func()) { fallback.SetMetadata(testMetadata("", "New Station Name")) },
+			want:   []string{"Song"},
+		},
+		{name: "cancellation", change: func(_, _ *mockInput, cancel func()) { cancel() }},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				router, primary, fallback := newFallbackRouter(t, nil, nil, testMetadata("", "Refused"))
+				output := newMockOutput("output")
+				var sent []string
+				output.beforeSend = func(st *StructuredText) error {
+					if st.Title == "Refused" {
+						return errors.New("refused")
+					}
+					sent = append(sent, st.Title)
+					return nil
+				}
+				slow := formatterFunc(func(st *StructuredText) {
+					if st.Title == "Song" {
+						time.Sleep(time.Second)
+					}
+				})
+				if err := router.AddOutput(output, OutputSpec{
+					Inputs:     []string{"primary", "fallback"},
+					Formatters: []Formatter{slow},
+				}); err != nil {
+					t.Fatal(err)
+				}
+				ctx, cancel := context.WithCancel(t.Context())
+				if err := router.Start(ctx); err != nil {
+					t.Fatal(err)
+				}
+
+				synctest.Sleep(500 * time.Millisecond) // the first send failed
+				primary.SetMetadata(testMetadata("", "Song"))
+				synctest.Sleep(250 * time.Millisecond)
+				tt.change(primary, fallback, cancel)
+				synctest.Sleep(time.Minute)
+				if !slices.Equal(sent, tt.want) {
+					t.Fatalf("sent %q, want %q", sent, tt.want)
+				}
+			})
+		})
+	}
+}
+
 // emptyingFormatter clears the text, as RDS does with a title that is only an emoji.
 type emptyingFormatter struct{ title string }
 
@@ -877,6 +971,7 @@ func TestFormatterEmptiedUpdateKeepsPreviousText(t *testing.T) {
 			entry.lastSent, entry.currentInput = tt.lastSent, tt.currentInput
 
 			update := &outputUpdate{inputName: "input", metadata: testMetadata("", "\U0001F3B5"), reason: "test"}
+			entry.pending = update
 			router.executeUpdate(output.GetName(), entry, update)
 			if len(output.sendChan) != 0 || entry.lastSent != tt.lastSent || entry.currentInput != tt.currentInput {
 				t.Fatalf("empty text changed the output: sends=%d lastSent=%q currentInput=%q",

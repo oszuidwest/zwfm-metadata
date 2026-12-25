@@ -350,7 +350,7 @@ func (mr *MetadataRouter) scheduleInputChangeUpdates(inputName string, metadata 
 	mr.mu.Lock()
 	defer mr.mu.Unlock()
 
-	rejected := !metadata.IsAvailable() || mr.wouldFiltersReject(inputName, metadata)
+	rejected := mr.wouldFiltersReject(inputName, metadata)
 
 	for outputName, entry := range mr.outputs {
 		if !slices.Contains(entry.spec.Inputs, inputName) {
@@ -358,13 +358,13 @@ func (mr *MetadataRouter) scheduleInputChangeUpdates(inputName string, metadata 
 		}
 
 		highestPriorityInput, _ := mr.findHighestPriorityInput(entry)
-		if inputName != highestPriorityInput && !entry.corrects(inputName) {
+		if inputName != highestPriorityInput && !mr.corrects(entry, inputName) {
 			continue
 		}
 
 		// Rejected metadata leaves any pending update in place.
 		if rejected {
-			slog.Debug("Skipping rejected or expired update", "input", inputName, "output", outputName)
+			slog.Debug("Skipping update due to filter rejection", "input", inputName, "output", outputName)
 			continue
 		}
 
@@ -443,22 +443,23 @@ func (mr *MetadataRouter) checkForExpirations() {
 	}
 }
 
+func (mr *MetadataRouter) inputAvailable(inputName string) bool {
+	return mr.inputs[inputName].input.GetMetadata().IsAvailable()
+}
+
 // corrects reports whether new metadata of inputName replaces a text of that input that
 // failed to arrive, or that is still being sent and can fail.
-func (entry *outputEntry) corrects(inputName string) bool {
-	return entry.unsettled == inputName && (entry.pending == nil || entry.pending.inputName == inputName)
+func (mr *MetadataRouter) corrects(entry *outputEntry, inputName string) bool {
+	return entry.unsettled == inputName && mr.inputAvailable(inputName) &&
+		(entry.pending == nil || entry.pending.inputName == inputName)
 }
 
 func (mr *MetadataRouter) retryLapsed(update *outputUpdate) bool {
-	return update != nil && update.retryWait > 0 &&
-		!mr.inputs[update.inputName].input.GetMetadata().IsAvailable()
+	return update != nil && update.retryWait > 0 && !mr.inputAvailable(update.inputName)
 }
 
 func (mr *MetadataRouter) currentInputNeedsFallback(entry *outputEntry) bool {
-	if entry.currentInput == "" {
-		return false
-	}
-	return !mr.inputs[entry.currentInput].input.GetMetadata().IsAvailable()
+	return entry.currentInput != "" && !mr.inputAvailable(entry.currentInput)
 }
 
 func (mr *MetadataRouter) scheduleFallbackUpdate(
@@ -530,20 +531,41 @@ func (mr *MetadataRouter) runOutputWorker(ctx context.Context, outputName string
 		case <-timer.C:
 		}
 
-		// Preserve a replacement scheduled as the timer fired.
-		mr.mu.Lock()
-		if entry.pending != pending {
-			mr.mu.Unlock()
-			continue
-		}
-		entry.pending = nil
-		lapsed := mr.retryLapsed(pending)
-		mr.mu.Unlock()
-
-		if !lapsed {
-			mr.executeUpdate(outputName, entry, pending)
-		}
+		mr.executeUpdate(outputName, entry, pending)
 	}
+}
+
+// claim takes a formatted update from pending and returns its text, unless that need not be sent.
+func (mr *MetadataRouter) claim(
+	entry *outputEntry, update *outputUpdate, st *StructuredText,
+) (formattedText string, ok bool) {
+	formattedText = st.String()
+
+	mr.mu.Lock()
+	defer mr.mu.Unlock()
+
+	// Preserve a replacement scheduled as the timer fired or during formatting.
+	if entry.pending != update {
+		return "", false
+	}
+	entry.pending = nil
+
+	switch {
+	case mr.retryLapsed(update):
+		return "", false
+	case !st.HasContent():
+		// This can have replaced a retry. The fallback from this input then corrects the text.
+		if entry.unsettled != "" {
+			entry.currentInput = update.inputName
+		}
+		return "", false
+	case formattedText == entry.lastSent:
+		entry.currentInput = update.inputName
+		return "", false
+	}
+
+	entry.unsettled = update.inputName
+	return formattedText, true
 }
 
 // scheduleRetry queues a failed update again, unless a newer one is pending. The wait
@@ -647,24 +669,10 @@ func (mr *MetadataRouter) transformMetadataForOutput(
 // scheduled again.
 func (mr *MetadataRouter) executeUpdate(outputName string, entry *outputEntry, update *outputUpdate) {
 	st := mr.transformMetadataForOutput(entry, update.metadata, update.inputName)
-	formattedText := st.String()
-
-	mr.mu.Lock()
-	if !st.HasContent() {
-		// This can have replaced a retry. The fallback from this input then corrects the text.
-		if entry.unsettled != "" {
-			entry.currentInput = update.inputName
-		}
-		mr.mu.Unlock()
+	formattedText, ok := mr.claim(entry, update, st)
+	if !ok {
 		return
 	}
-	if formattedText == entry.lastSent {
-		entry.currentInput = update.inputName
-		mr.mu.Unlock()
-		return
-	}
-	entry.unsettled = update.inputName
-	mr.mu.Unlock()
 
 	slog.Debug("Executing update for output",
 		"update_type", update.reason,
