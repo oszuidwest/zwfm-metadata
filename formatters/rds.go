@@ -7,8 +7,6 @@ import (
 	"unicode/utf8"
 
 	"golang.org/x/net/html"
-	"golang.org/x/text/runes"
-	"golang.org/x/text/transform"
 	"golang.org/x/text/unicode/norm"
 	"zwfm-metadata/core"
 )
@@ -44,14 +42,6 @@ var multiCharMappings = map[rune]string{
 	'ǋ': "Nj", 'ǌ': "nj", 'Ǌ': "NJ",
 	'ǅ': "Dz", 'ǆ': "dz", 'Ǆ': "DZ",
 }
-
-var multiCharReplacer = func() *strings.Replacer {
-	pairs := make([]string, 0, 2*len(multiCharMappings))
-	for r, mapped := range multiCharMappings {
-		pairs = append(pairs, string(r), mapped)
-	}
-	return strings.NewReplacer(pairs...)
-}()
 
 var nonASCIIToASCII = map[rune]rune{
 	// Punctuation
@@ -263,27 +253,19 @@ func toRDSCharset(text string) string {
 		if r <= 127 || strings.ContainsRune(rdsCharset, r) {
 			b.WriteRune(r)
 		} else {
-			b.WriteString(transliterateToASCII(string(r)))
+			b.WriteString(transliterateToASCII(r))
 		}
 	}
 	return b.String()
 }
 
-func transliterateToASCII(text string) string {
-	text = multiCharReplacer.Replace(text)
-
-	t := transform.Chain(
-		norm.NFD,
-		runes.Remove(runes.In(unicode.Mn)),
-		runes.Map(mapNonASCIIToASCII),
-	)
-
-	result, _, err := transform.String(t, text)
-	if err != nil {
-		return text
+// transliterateToASCII returns the ASCII spelling of r, or an empty string when it has
+// none. Combining marks have no mapping, so an accented letter leaves its base letter.
+func transliterateToASCII(r rune) string {
+	if mapped, ok := multiCharMappings[r]; ok {
+		return mapped
 	}
-
-	return result
+	return strings.Map(mapNonASCIIToASCII, norm.NFD.String(string(r)))
 }
 
 func mapNonASCIIToASCII(r rune) rune {

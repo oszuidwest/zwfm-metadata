@@ -43,3 +43,16 @@ func TestRDSFormatterCharacters(t *testing.T) {
 		})
 	}
 }
+
+func TestRDSFormatterAllocationsPerCharacter(t *testing.T) {
+	const chars = 100
+	title := strings.Repeat("Ж", chars)
+
+	allocs := testing.AllocsPerRun(10, func() {
+		new(RDSFormatter).Format(core.NewStructuredText(&core.Metadata{Title: title}))
+	})
+
+	if allocs > 5*chars {
+		t.Errorf("formatting %d characters outside the RDS set took %.0f allocations, want at most 5 each", chars, allocs)
+	}
+}
