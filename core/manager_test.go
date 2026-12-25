@@ -58,19 +58,26 @@ func (m *mockOutput) waitForSend(timeout time.Duration) (*StructuredText, bool) 
 	}
 }
 
-// blockSend pauses matching sends until release; cleanup always releases the block.
-func blockSend(t *testing.T, output *mockOutput, title string) (started <-chan struct{}, release func()) {
+// blockSend publishes title and waits until its send blocks. The send stays blocked until
+// release, or until the test ends.
+func blockSend(t *testing.T, input *mockInput, output *mockOutput, title string) (release func()) {
 	t.Helper()
-	startedCh, releaseCh := make(chan struct{}), make(chan struct{})
+	started, releaseCh := false, make(chan struct{})
+	release = sync.OnceFunc(func() { close(releaseCh) })
+	t.Cleanup(release)
+
 	output.beforeSend = func(st *StructuredText) {
 		if st.Title == title {
-			close(startedCh)
+			started = true
 			<-releaseCh
 		}
 	}
-	release = sync.OnceFunc(func() { close(releaseCh) })
-	t.Cleanup(release)
-	return startedCh, release
+	input.SetMetadata(testMetadata("", title))
+	synctest.Wait()
+	if !started {
+		t.Fatalf("send of %q did not start", title)
+	}
+	return release
 }
 
 const (
@@ -96,28 +103,12 @@ func expectNoSend(t *testing.T, output *mockOutput, within time.Duration) {
 }
 
 type mockFilter struct {
-	action FilterAction
-}
-
-func newMockFilter(action FilterAction) *mockFilter {
-	return &mockFilter{action: action}
-}
-
-func (f *mockFilter) Decide(_ *StructuredText) FilterAction {
-	return f.action
-}
-
-type patternFilter struct {
-	pattern string
+	pattern string // An empty pattern matches every title.
 	action  FilterAction
 }
 
-func newPatternFilter(pattern string, action FilterAction) *patternFilter {
-	return &patternFilter{pattern: pattern, action: action}
-}
-
-func (f *patternFilter) Decide(st *StructuredText) FilterAction {
-	if f.pattern != "" && strings.Contains(st.Title, f.pattern) {
+func (f mockFilter) Decide(st *StructuredText) FilterAction {
+	if strings.Contains(st.Title, f.pattern) {
 		return f.action
 	}
 	return FilterPass
@@ -194,13 +185,13 @@ func TestDelayedUpdatePreservedWhenNewMetadataFiltered(t *testing.T) {
 	}{
 		{
 			name:    "rejected",
-			filters: []Filter{newPatternFilter("REJECT", FilterReject)},
+			filters: []Filter{mockFilter{pattern: "REJECT", action: FilterReject}},
 			title:   "REJECT this",
 		},
 		{
 			// Neither filter rejects on its own; together they clear both fields.
 			name:    "cumulatively cleared",
-			filters: []Filter{newPatternFilter("CLEAR", FilterClearArtist), &artistDependentFilter{}},
+			filters: []Filter{mockFilter{pattern: "CLEAR", action: FilterClearArtist}, &artistDependentFilter{}},
 			title:   "CLEAR me",
 		},
 	}
@@ -238,13 +229,11 @@ func TestBlockedOutputDoesNotDelayOtherOutputs(t *testing.T) {
 				t.Fatalf("AddOutput(%q) failed: %v", output.GetName(), err)
 			}
 		}
-		started, release := blockSend(t, blocked, "first")
 		if err := router.Start(t.Context()); err != nil {
 			t.Fatalf("Start failed: %v", err)
 		}
 
-		input.SetMetadata(testMetadata("", "first"))
-		<-started
+		release := blockSend(t, input, blocked, "first")
 		expectSent(t, fast, "first")
 
 		input.SetMetadata(testMetadata("", "second"))
@@ -263,11 +252,8 @@ func TestBlockedOutputCoalescesBurstWithBoundedGoroutines(t *testing.T) {
 		input := newMockInput("input")
 		addInput(t, router, input, InputSpec{})
 		output := newMockOutput("output")
-		started, release := blockSend(t, output, "initial")
 		startRouter(t, router, output, OutputTiming{}, input)
-
-		input.SetMetadata(testMetadata("", "initial"))
-		<-started
+		release := blockSend(t, input, output, "initial")
 
 		baseline := runtime.NumGoroutine()
 		entry := router.outputs[output.GetName()]
@@ -421,13 +407,13 @@ func TestWouldFiltersReject(t *testing.T) {
 		},
 		{
 			name:           "partial clear artist allows",
-			filters:        []Filter{newMockFilter(FilterClearArtist)},
+			filters:        []Filter{mockFilter{action: FilterClearArtist}},
 			metadata:       testMetadata("Artist", "Title"),
 			expectedReject: false,
 		},
 		{
 			name:           "partial clear title allows",
-			filters:        []Filter{newMockFilter(FilterClearTitle)},
+			filters:        []Filter{mockFilter{action: FilterClearTitle}},
 			metadata:       testMetadata("Artist", "Title"),
 			expectedReject: false,
 		},
@@ -572,7 +558,6 @@ func TestFallbackWithDuplicateContentUpdatesCurrentInputWithoutSending(t *testin
 		}
 
 		synctest.Sleep(trackLength + time.Second)
-		synctest.Wait()
 
 		if got := router.GetOutputStatus()[0].CurrentInput; got != "fallback" {
 			t.Errorf("current input = %q, want %q", got, "fallback")
