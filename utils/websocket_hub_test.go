@@ -299,7 +299,7 @@ func TestWebSocketHubCountsDeadlineFromLastPong(t *testing.T) {
 		{"no pong", nil, 60 * time.Second},
 		{"pongs 29 and 58 seconds after the ping", map[time.Duration]string{59 * time.Second: pong + "1", 118 * time.Second: pong + "2"}, 178 * time.Second},
 		{"unsolicited pong before the first ping", map[time.Duration]string{time.Second: pong + "1"}, 61 * time.Second},
-		{"data of an endless frame", map[time.Duration]string{45 * time.Second: endlessFrame}, 60 * time.Second},
+		{"data of an endless frame", map[time.Duration]string{59 * time.Second: endlessFrame}, 60 * time.Second},
 	}
 
 	for _, tt := range tests {
