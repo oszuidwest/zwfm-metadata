@@ -180,8 +180,10 @@ Polls external APIs
 - `pollingInterval` (required) - Number of seconds between HTTP requests
 - `jsonParsing` (optional, default: false) - Parses the response as JSON
 - `jsonKey` (required if jsonParsing=true) - Dot-notation path to extract the value (e.g., `"data.song.title"`)
-- `expiryKey` (optional) - Dot-notation path to the expiry value in the JSON response. When set, the expiry is parsed and used for metadata expiration. When the expiry is reached, polling occurs immediately in addition to regular interval polling.
+- `expiryKey` (optional) - Dot-notation path to the expiry value in the JSON response. When set, the expiry is parsed and used for metadata expiration. When the expiry is reached, the input polls immediately and the interval starts again from there.
 - `expiryFormat` (optional) - Go reference-time layout used to parse the expiry value, for example `"2006-01-02T15:04:05Z07:00"`. Omit it to use RFC3339.
+
+When a poll leaves the input without current metadata (the track has expired, the title is empty, or no poll has succeeded yet), the input polls again after 1, 2, 4, 8, ... seconds, as long as that is sooner than the next regular poll. With an interval of 30 seconds that is at most 5 extra requests. After that only the regular interval remains until there is current metadata again.
 
 Redirects are not followed. A 3xx response counts as a failed poll, so set `url` to the final address.
 
@@ -426,6 +428,8 @@ Both values must be zero or greater.
 When the current input expires, the next available input is sent `delay + fallbackDelay` seconds later, so it never appears before the delayed audio has finished. The same wait applies when that lower-priority input changes its own metadata while the switch is pending: the pending switch is replaced and the full wait starts again from the change. When a new track arrives on the current input (or a higher-priority one) while the switch is waiting, the switch is cancelled and the new track is sent after the regular `delay`. The fallback delay is therefore a grace period: as long as the next track shows up within that window, short gaps such as crossfades and jingles never reach the output.
 
 Outputs with a delay of 10 seconds or more usually need no `fallbackDelay`, because the regular delay already covers typical gaps. Outputs with a short delay (such as RDS RadioText) should set a `fallbackDelay` of around 15 to 30 seconds, otherwise every gap between tracks briefly shows the fallback text.
+
+A failed delivery is sent again after 1 second. That wait doubles up to 30 seconds and ends when a send succeeds, a newer update arrives, or the input is no longer available. In that last case the output falls back after its usual delays, even if that is the text it showed before. A destination that processed an update but answered with an error or too late can therefore receive it more than once. Permanent errors, such as a wrong password, are retried in the same way. While a delivery keeps failing, the dashboard can already show its input as the current input of the output.
 
 `expires_at` is the optional deadline until which an input's metadata stays available, and it passes through every output unchanged. How it is set depends on the input:
 

@@ -61,10 +61,7 @@ func (b *InputBase) SetMetadata(metadata *Metadata) {
 
 	hasChanged := (b.metadata == nil) != (metadata == nil)
 	if b.metadata != nil && metadata != nil {
-		hasChanged = b.metadata.Title != metadata.Title ||
-			b.metadata.Artist != metadata.Artist ||
-			b.metadata.SongID != metadata.SongID ||
-			b.metadata.Duration != metadata.Duration ||
+		hasChanged = !b.metadata.sameContent(metadata) ||
 			// ExpiresAt alone is ignored so refreshes cannot keep postponing pending
 			// output updates, unless the refresh makes expired content available.
 			(!b.metadata.IsAvailable() && metadata.IsAvailable())

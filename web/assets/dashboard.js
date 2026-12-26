@@ -1,13 +1,19 @@
-const previousData = {
-    inputs: {},
-    outputs: {},
-    stats: {},
+const previousStats = {};
+
+// The card and its data for every name that was shown, per container.
+const renderedCards = {
+    'inputs-grid': new Map(),
+    'outputs-grid': new Map(),
 };
 
 let ws = null;
-let reconnectTimeout = null;
 let reconnectDelay = 1000;
 const maxReconnectDelay = 30000;
+
+// The server sends something at least every 10 seconds, so a longer silence means
+// a dead connection. The browser itself can take minutes to report that.
+let silenceTimer = null;
+const silenceTimeout = 25000;
 
 function el(tag, className, textContent) {
     const element = document.createElement(tag);
@@ -111,30 +117,43 @@ function establishWebSocketConnection() {
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const wsUrl = `${protocol}//${window.location.host}/ws/dashboard`;
 
+    updateConnectionStatus('connecting');
     ws = new WebSocket(wsUrl);
+    restartSilenceTimer();
 
     ws.onopen = () => {
+        // After a slow handshake, the first message still gets the full timeout.
+        restartSilenceTimer();
         reconnectDelay = 1000;
         updateConnectionStatus('connected');
     };
 
     ws.onmessage = (event) => {
-        const data = JSON.parse(event.data);
-        processDashboardUpdate(data);
+        restartSilenceTimer();
+        processDashboardUpdate(JSON.parse(event.data));
     };
 
-    ws.onclose = () => {
-        updateConnectionStatus('disconnected');
+    ws.onclose = handleDisconnect;
+}
 
-        if (reconnectTimeout) {
-            clearTimeout(reconnectTimeout);
-        }
-        reconnectTimeout = setTimeout(() => {
-            updateConnectionStatus('connecting');
-            establishWebSocketConnection();
-            reconnectDelay = Math.min(reconnectDelay * 2, maxReconnectDelay);
-        }, reconnectDelay);
-    };
+function restartSilenceTimer() {
+    clearTimeout(silenceTimer);
+    silenceTimer = setTimeout(() => {
+        // On a dead connection the close event comes much later, so do not wait for it.
+        ws.onclose = null;
+        ws.close();
+        handleDisconnect();
+    }, silenceTimeout);
+}
+
+function handleDisconnect() {
+    clearTimeout(silenceTimer);
+    updateConnectionStatus('disconnected');
+
+    setTimeout(() => {
+        establishWebSocketConnection();
+        reconnectDelay = Math.min(reconnectDelay * 2, maxReconnectDelay);
+    }, reconnectDelay);
 }
 
 function updateConnectionStatus(status) {
@@ -194,7 +213,7 @@ function updateStatistics(data) {
 
     for (const [id, newValue] of Object.entries(stats)) {
         const element = document.getElementById(id);
-        const oldValue = previousData.stats[id];
+        const oldValue = previousStats[id];
 
         element.textContent = newValue;
 
@@ -202,7 +221,7 @@ function updateStatistics(data) {
             animateCardChange(element.parentElement);
         }
 
-        previousData.stats[id] = newValue;
+        previousStats[id] = newValue;
     }
 }
 
@@ -306,8 +325,7 @@ function appendIfPresent(parent, element) {
     }
 }
 
-function buildInputCard(input) {
-    const prevInput = previousData.inputs[input.name];
+function buildInputCard(input, prevInput) {
     const hasChanged = hasDataChanged(input, prevInput, ['status', 'metadata']);
 
     const { card, body } = createMetadataCard(
@@ -336,15 +354,31 @@ function buildInputCard(input) {
     return card;
 }
 
-function updateInputCards(inputs) {
-    const container = document.getElementById('inputs-grid');
-    container.replaceChildren(...inputs.map(buildInputCard));
+// Rebuilds only the cards whose data changed. The others keep their layout and
+// any text selected in them.
+function updateCards(containerId, items, buildCard) {
+    const rendered = renderedCards[containerId];
+    const cards = items.map((item) => {
+        const json = JSON.stringify(item);
+        const old = rendered.get(item.name);
+        if (old?.json === json) {
+            return old.card;
+        }
+        const card = buildCard(item, old?.item);
+        old?.card.replaceWith(card);
+        rendered.set(item.name, { item, json, card });
+        return card;
+    });
 
-    for (const input of inputs) {
-        previousData.inputs[input.name] = {
-            status: input.status,
-            metadata: input.metadata,
-        };
+    // Refilling detaches every card, so only do it when the list itself changed:
+    // on the first message and after a restart with another config.
+    const container = document.getElementById(containerId);
+    const shown = container.children;
+    if (
+        shown.length !== cards.length ||
+        cards.some((card, i) => card !== shown[i])
+    ) {
+        container.replaceChildren(...cards);
     }
 }
 
@@ -358,8 +392,7 @@ function buildStatColumn(label, value, valueClass) {
     return col;
 }
 
-function buildOutputCard(output) {
-    const prevOutput = previousData.outputs[output.name];
+function buildOutputCard(output, prevOutput) {
     const hasChanged = hasDataChanged(output, prevOutput, ['currentInput']);
 
     const { card, body } = createMetadataCard(
@@ -413,27 +446,15 @@ function buildOutputCard(output) {
     return card;
 }
 
-function updateOutputCards(outputs) {
-    const container = document.getElementById('outputs-grid');
-    container.replaceChildren(...outputs.map(buildOutputCard));
-
-    for (const output of outputs) {
-        previousData.outputs[output.name] = {
-            currentInput: output.currentInput,
-        };
-    }
-}
-
 function processDashboardUpdate(data) {
-    if (!data) {
+    if (!data || data.type === 'heartbeat') {
         return;
     }
 
     updateStatistics(data);
-    updateInputCards(data.inputs);
-    updateOutputCards(data.outputs);
+    updateCards('inputs-grid', data.inputs, buildInputCard);
+    updateCards('outputs-grid', data.outputs, buildOutputCard);
 }
 
-updateConnectionStatus('connecting');
 establishWebSocketConnection();
 setInterval(refreshRelativeTimes, 1000);

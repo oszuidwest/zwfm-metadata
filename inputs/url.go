@@ -19,6 +19,9 @@ import (
 // maxBodyBytes caps a feed response, measured after decompression.
 const maxBodyBytes = 1 << 20
 
+// firstRetry is the first wait after a poll that leaves the input without available metadata.
+const firstRetry = time.Second
+
 // URLInput polls an external URL for metadata with optional JSON parsing.
 type URLInput struct {
 	*core.InputBase
@@ -43,33 +46,30 @@ func NewURLInput(name string, settings *config.URLInputConfig) (*URLInput, error
 	}, nil
 }
 
-// Start polls on the configured interval, and additionally as soon as the current
-// metadata expires, until context cancellation.
+// Start polls until context cancellation. Every poll starts the interval again. The next
+// poll comes sooner if the metadata expires before that, or if there is no available
+// metadata. In that case the wait doubles each time, up to the interval.
 func (u *URLInput) Start(ctx context.Context) error {
-	polls := time.NewTicker(time.Duration(u.settings.PollingInterval) * time.Second)
-	defer polls.Stop()
-
-	expiry := time.NewTimer(0)
-	expiry.Stop()
-	defer expiry.Stop()
-
+	interval := time.Duration(u.settings.PollingInterval) * time.Second
+	retry := firstRetry
 	for {
+		next := time.Now().Add(interval)
 		u.poll(ctx)
-		if metadata := u.GetMetadata(); metadata != nil && metadata.ExpiresAt != nil {
-			if until := time.Until(*metadata.ExpiresAt); until > 0 {
-				expiry.Reset(until)
-			} else {
-				expiry.Stop()
+
+		if metadata := u.GetMetadata(); metadata.IsAvailable() {
+			retry = firstRetry
+			if expiry := metadata.ExpiresAt; expiry != nil && expiry.Before(next) {
+				next = *expiry
 			}
-		} else {
-			expiry.Stop()
+		} else if soon := time.Now().Add(retry); soon.Before(next) {
+			next = soon
+			retry *= 2
 		}
 
 		select {
 		case <-ctx.Done():
 			return nil
-		case <-polls.C:
-		case <-expiry.C:
+		case <-time.After(time.Until(next)):
 		}
 	}
 }

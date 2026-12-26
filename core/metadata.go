@@ -14,3 +14,11 @@ func (m *Metadata) IsExpired() bool {
 func (m *Metadata) IsAvailable() bool {
 	return m != nil && m.Title != "" && !m.IsExpired()
 }
+
+// sameContent ignores UpdatedAt and ExpiresAt, which a refresh of the same item can change.
+func (m *Metadata) sameContent(other *Metadata) bool {
+	return m.Title == other.Title &&
+		m.Artist == other.Artist &&
+		m.SongID == other.SongID &&
+		m.Duration == other.Duration
+}

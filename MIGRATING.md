@@ -75,6 +75,8 @@ The dashboard WebSocket payload no longer includes the redundant top-level `acti
 - Count outputs with a non-empty `currentInput` to replace `activeFlows`.
 - Test `status == "available"` to replace an input's `available` property.
 
+A client that received nothing for 10 seconds now gets `{"type":"heartbeat"}`. Custom clients should ignore that message, or use it to detect a dead connection.
+
 Each output now includes `fallbackDelay` next to `delay`. In Go, `core.OutputStatus` replaces the former `web.OutputStatus` and embeds `core.OutputTiming`.
 
 ## Go API changes
@@ -168,7 +170,7 @@ type Output interface {
 }
 ```
 
-Change every custom `Send` method to return its delivery error. The router logs that error and does not update its deduplication state. It does not automatically retry failed deliveries. The one exception is the fallback: while the input an output last used stays unavailable, the router schedules the fallback again after each failed send.
+Change every custom `Send` method to return its delivery error. The router logs that error, treats the text at the destination as unknown, and sends the update again after 1 second. That wait doubles up to 30 seconds and ends when a send succeeds, a newer update arrives, or the input is no longer available. In that last case the output falls back after its usual delays, even if that is the text it showed before. An update can therefore arrive more than once.
 
 `OutputBase` now stores only the name. Remove calls to `SetDelay`; remove custom uses of `GetDelay` where they are no longer needed. Shared timing belongs in `OutputSpec.Timing`, not in an output-specific config struct.
 

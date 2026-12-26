@@ -11,6 +11,12 @@ import (
 	"time"
 )
 
+// fallbackReason marks an update that the expiration checker queued.
+const fallbackReason = "expiration_fallback"
+
+// maxRetryWait caps the wait between attempts to deliver an update that failed.
+const maxRetryWait = 30 * time.Second
+
 // OutputTiming holds the delivery timing for an output, in seconds. FallbackDelay is
 // added on top of Delay when the output switches to a lower-priority input.
 type OutputTiming struct {
@@ -77,14 +83,16 @@ type outputUpdate struct {
 	metadata  *Metadata
 	reason    string
 	readyAt   time.Time
+	retryWait time.Duration // zero until a delivery of this update failed
 }
 
 // outputEntry owns one worker that serializes sends and retains only the latest pending update.
 type outputEntry struct {
 	output       Output
 	spec         OutputSpec
-	lastSent     string
+	lastSent     string // empty before the first send and after a failed one
 	currentInput string
+	unsettled    string // input whose text is being sent or failed to arrive, else empty
 	pending      *outputUpdate
 	wake         chan struct{}
 }
@@ -339,7 +347,8 @@ func (mr *MetadataRouter) handleInputMetadata(ctx context.Context, inputName str
 	}
 }
 
-// scheduleInputChangeUpdates queues delayed updates for outputs using this input as their highest priority source.
+// scheduleInputChangeUpdates queues changes from the highest-priority available input
+// or a correction from the input whose delivery is still unsettled.
 func (mr *MetadataRouter) scheduleInputChangeUpdates(inputName string, metadata *Metadata) {
 	mr.mu.Lock()
 	defer mr.mu.Unlock()
@@ -351,7 +360,8 @@ func (mr *MetadataRouter) scheduleInputChangeUpdates(inputName string, metadata 
 			continue
 		}
 
-		if highestPriorityInput, _ := mr.findHighestPriorityInput(entry); highestPriorityInput != inputName {
+		highestPriorityInput, _ := mr.findHighestPriorityInput(entry)
+		if inputName != highestPriorityInput && !mr.corrects(entry, inputName) {
 			continue
 		}
 
@@ -412,6 +422,10 @@ func (mr *MetadataRouter) checkForExpirations() {
 	defer mr.mu.Unlock()
 
 	for outputName, entry := range mr.outputs {
+		if mr.retryLapsed(entry.pending) {
+			entry.pending = nil
+		}
+
 		if entry.pending != nil || !mr.currentInputNeedsFallback(entry) {
 			continue
 		}
@@ -432,11 +446,23 @@ func (mr *MetadataRouter) checkForExpirations() {
 	}
 }
 
+func (mr *MetadataRouter) inputAvailable(inputName string) bool {
+	return mr.inputs[inputName].input.GetMetadata().IsAvailable()
+}
+
+// corrects reports whether new metadata of inputName replaces a text of that input that
+// failed to arrive, or that is still being sent and can fail.
+func (mr *MetadataRouter) corrects(entry *outputEntry, inputName string) bool {
+	return entry.unsettled != "" && entry.unsettled == inputName && mr.inputAvailable(inputName) &&
+		(entry.pending == nil || entry.pending.inputName == inputName)
+}
+
+func (mr *MetadataRouter) retryLapsed(update *outputUpdate) bool {
+	return update != nil && update.retryWait > 0 && !mr.inputAvailable(update.inputName)
+}
+
 func (mr *MetadataRouter) currentInputNeedsFallback(entry *outputEntry) bool {
-	if entry.currentInput == "" {
-		return false
-	}
-	return !mr.inputs[entry.currentInput].input.GetMetadata().IsAvailable()
+	return entry.currentInput != "" && !mr.inputAvailable(entry.currentInput)
 }
 
 func (mr *MetadataRouter) scheduleFallbackUpdate(
@@ -447,7 +473,7 @@ func (mr *MetadataRouter) scheduleFallbackUpdate(
 		return
 	}
 
-	mr.schedule(outputName, entry, inputName, metadata, "expiration_fallback")
+	mr.schedule(outputName, entry, inputName, metadata, fallbackReason)
 }
 
 // schedule replaces the pending update. The caller must hold mr.mu for writing.
@@ -508,17 +534,66 @@ func (mr *MetadataRouter) runOutputWorker(ctx context.Context, outputName string
 		case <-timer.C:
 		}
 
-		// Preserve a replacement scheduled as the timer fired.
-		mr.mu.Lock()
-		if entry.pending != pending {
-			mr.mu.Unlock()
-			continue
-		}
-		entry.pending = nil
-		mr.mu.Unlock()
-
-		mr.executeUpdate(outputName, entry, pending.inputName, pending.metadata, pending.reason)
+		mr.executeUpdate(outputName, entry, pending)
 	}
+}
+
+// claim takes a formatted update from pending and returns its text, unless that need not be sent.
+func (mr *MetadataRouter) claim(
+	entry *outputEntry, update *outputUpdate, st *StructuredText,
+) (formattedText string, ok bool) {
+	formattedText = st.String()
+
+	mr.mu.Lock()
+	defer mr.mu.Unlock()
+
+	// Preserve a replacement scheduled as the timer fired or during formatting.
+	if entry.pending != update {
+		return "", false
+	}
+	entry.pending = nil
+
+	switch {
+	case mr.retryLapsed(update):
+		return "", false
+	case !st.HasContent():
+		// This can have replaced a retry. The old text then stays until this input sends
+		// something new, or is no longer available and the fallback runs.
+		if entry.unsettled != "" {
+			entry.currentInput = update.inputName
+		}
+		return "", false
+	case formattedText == entry.lastSent:
+		entry.currentInput = update.inputName
+		return "", false
+	}
+
+	entry.unsettled = update.inputName
+	return formattedText, true
+}
+
+// scheduleRetry queues a failed update again, unless a newer one is pending. The wait
+// doubles from one second to maxRetryWait.
+func (mr *MetadataRouter) scheduleRetry(outputName string, entry *outputEntry, failed *outputUpdate) {
+	mr.mu.Lock()
+	defer mr.mu.Unlock()
+
+	entry.lastSent = "" // the destination may have processed the update anyway
+	entry.currentInput = failed.inputName
+
+	// The expiration checker can have queued the same fallback again during a slow send.
+	newer := entry.pending != nil && (entry.pending.reason != fallbackReason ||
+		entry.pending.inputName != failed.inputName ||
+		!entry.pending.metadata.sameContent(failed.metadata))
+	if mr.stopped || newer {
+		return
+	}
+
+	failed.retryWait = min(max(2*failed.retryWait, time.Second), maxRetryWait)
+	failed.readyAt = time.Now().Add(failed.retryWait)
+	entry.pending = failed
+
+	slog.Debug("Scheduled retry for output", "output", outputName, "wait", failed.retryWait)
 }
 
 // updateDelay returns Delay, plus FallbackDelay when inputName ranks below the input
@@ -595,38 +670,38 @@ func (mr *MetadataRouter) transformMetadataForOutput(
 	return st
 }
 
-// executeUpdate records state only after changed content is delivered successfully.
-func (mr *MetadataRouter) executeUpdate(
-	outputName string, entry *outputEntry, inputName string, metadata *Metadata, reason string,
-) {
-	st := mr.transformMetadataForOutput(entry, metadata, inputName)
-	if !st.HasContent() {
-		return
+// executeUpdate sends changed text and records it once it is delivered. A failed send is
+// scheduled again.
+func (mr *MetadataRouter) executeUpdate(outputName string, entry *outputEntry, update *outputUpdate) {
+	// A refresh can have given the same text a new expiry since the first attempt.
+	if update.retryWait > 0 {
+		current := mr.inputs[update.inputName].input.GetMetadata()
+		if current.IsAvailable() && current.sameContent(update.metadata) {
+			update.metadata = current
+		}
 	}
 
-	formattedText := st.String()
-
-	mr.mu.Lock()
-	if formattedText == entry.lastSent {
-		entry.currentInput = inputName
-		mr.mu.Unlock()
+	st := mr.transformMetadataForOutput(entry, update.metadata, update.inputName)
+	formattedText, ok := mr.claim(entry, update, st)
+	if !ok {
 		return
 	}
-	mr.mu.Unlock()
 
 	slog.Debug("Executing update for output",
-		"update_type", reason,
+		"update_type", update.reason,
 		"output", outputName,
 		"text", formattedText,
 	)
 
 	if err := entry.output.Send(st); err != nil {
 		slog.Error("Failed to send output update", "output", outputName, "error", err)
+		mr.scheduleRetry(outputName, entry, update)
 		return
 	}
 
 	mr.mu.Lock()
 	entry.lastSent = formattedText
-	entry.currentInput = inputName
+	entry.currentInput = update.inputName
+	entry.unsettled = ""
 	mr.mu.Unlock()
 }
