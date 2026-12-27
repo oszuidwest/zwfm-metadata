@@ -17,6 +17,7 @@ Metadata routing middleware for radio stations that routes metadata from inputs 
 - [Inputs](#inputs)
   - [Input Feature Comparison](#input-feature-comparison)
   - [Dynamic Input](#dynamic-input)
+    - [API Usage](#api-usage)
   - [URL Input](#url-input)
   - [Text Input](#text-input)
   - [Input Options](#input-options)
@@ -35,8 +36,6 @@ Metadata routing middleware for radio stations that routes metadata from inputs 
   - [Custom Payload Mapping](#custom-payload-mapping)
 - [Formatters](#formatters)
   - [Available Formatters](#available-formatters)
-- [Features](#features)
-- [API](#api)
 - [Command-line options](#command-line-options)
 - [Development](#development)
 - [License](#license)
@@ -66,7 +65,7 @@ Version 3 changes dynamic expiration, output timing, and Stereo Tool support. Re
 
 ## Configuration
 
-The application supports styling customization through the configuration file:
+The application reads one JSON configuration file:
 
 ```json
 {
@@ -86,8 +85,6 @@ The application supports styling customization through the configuration file:
 - `stationName` (default: "ZuidWest FM") - Station name displayed in the dashboard and browser title
 - `brandColor` (default: "#e6007e") - Brand color (hex) used throughout the dashboard UI
 
-The dashboard automatically adapts to your brand colors, using them for headers, badges, and accent elements throughout the interface.
-
 ## Inputs
 
 Configure metadata sources in priority order.
@@ -99,9 +96,6 @@ Configure metadata sources in priority order.
 | **Dynamic** | Live playout updates | HTTP API | Secret | ✅ (Dynamic/Fixed/None) | ❌ |
 | **URL** | External API integration | HTTP polling | N/A | ✅ (via JSON field) | ✅ |
 | **Text** | Static fallback | Config file | N/A | ❌ | ❌ |
-
-- **Expiration Support**: Whether metadata expires automatically (Dynamic: based on song duration, Fixed: after a set time, None: never expires)
-- **Polling**: Whether the input polls for updates versus receives them via API
 
 ### Dynamic Input
 
@@ -176,8 +170,8 @@ Polls external APIs
 ```
 
 #### Settings
-- `url` (required) - URL to poll for metadata. A response over 1 MiB after decompression counts as a failed poll
-- `pollingInterval` (required) - Number of seconds between HTTP requests
+- `url` (required) - HTTP or HTTPS URL to poll for metadata. A response over 1 MiB after decompression counts as a failed poll
+- `pollingInterval` (required) - Number of seconds between HTTP requests, at least 1
 - `jsonParsing` (optional, default: false) - Parses the response as JSON
 - `jsonKey` (required if jsonParsing=true) - Dot-notation path to extract the value (e.g., `"data.song.title"`)
 - `expiryKey` (optional) - Dot-notation path to the expiry value in the JSON response. When set, the expiry is parsed and used for metadata expiration. When the expiry is reached, the input polls immediately and the interval starts again from there.
@@ -214,8 +208,6 @@ All input types support:
 ### Input Filters
 
 Filters allow you to skip or modify metadata from an input before it reaches any outputs. This is useful for filtering out unwanted content like test tracks, jingles, or placeholder artist names from playout systems that send metadata for all content.
-
-> **Architecture Note**: Filters and formatters serve different purposes. **Filters** decide whether metadata should pass through (accept/reject), while **formatters** transform the text. Filters are configured per-input and run before any formatters.
 
 ```json
 {
@@ -265,17 +257,10 @@ Matches metadata fields against regex patterns to clear or skip updates.
 
 Skips metadata updates where the track duration is below a minimum threshold. Useful for filtering out jingles, bumpers, and other short content.
 
-```json
-{
-  "type": "duration",
-  "minSeconds": 30
-}
-```
-
 - `type` (required) - Must be `"duration"`
 - `minSeconds` (required) - Minimum duration in seconds. Tracks shorter than this are skipped.
 
-Duration formats supported: `"272"` (seconds), `"3:45"` (MM:SS), `"1:30:00"` (HH:MM:SS).
+Supports the same formats as the `duration` parameter of the dynamic input, see [Parameters](#parameters).
 
 > **Note**: If duration is missing or unparseable, the update passes through (not skipped).
 
@@ -293,49 +278,13 @@ Duration formats supported: `"272"` (seconds), `"3:45"` (MM:SS), `"1:30:00"` (HH
 
 #### Filter Behavior
 
-**Processing Order:**
-1. Input receives raw metadata from the source
-2. Filters are evaluated in the order they are configured
-3. If a filter returns "skip", processing stops immediately and no output receives the update
-4. If all filters pass, the metadata proceeds to formatters and then outputs
+Filters run in the configured order, before any formatter, and stop at the first `skip`.
 
-**Key Points:**
-- Filters run **before** formatters, so patterns match against the raw input metadata
-- Filters are applied per-input, affecting all outputs that use that input
-- Multiple filters can be configured per input; they are evaluated in order
-- When `action: "skip"` triggers, subsequent filters are **not evaluated**
 - When `action: "clear"` triggers, the cleared field becomes empty but processing continues
-- For `field: "both"` with `action: "clear"`, only the field(s) that actually match are cleared
 - When `action: "clear"` results in both artist and title being empty, no update is sent (outputs keep previous content). This is because empty metadata is not valid.
-
-**Fallback Behavior:**
-When a filter causes an update to be skipped, the outputs continue displaying their previous content. The system does not automatically fall back to lower-priority inputs-the skip simply prevents the current update from being processed.
+- When a filter skips an update, the outputs keep their previous content. The skip itself does not switch to a lower-priority input
 
 #### Examples
-
-**Clear unknown artists but keep the title:**
-```json
-{
-  "type": "pattern",
-  "field": "artist",
-  "pattern": "^(Unknown|Various|N/A)$",
-  "action": "clear"
-}
-```
-- Input: `Artist: "Unknown"`, `Title: "Great Song"`
-- Result: `Artist: ""`, `Title: "Great Song"` → Output shows: `"Great Song"`
-
-**Skip jingles and promos entirely:**
-```json
-{
-  "type": "pattern",
-  "field": "title",
-  "pattern": "(?i)(jingle|promo|station.?id|sweeper)",
-  "action": "skip"
-}
-```
-- Input: `Artist: "Radio Station"`, `Title: "Jingle 01"`
-- Result: Update is rejected, outputs keep showing previous content
 
 **Filter both artist and title fields:**
 ```json
@@ -363,30 +312,6 @@ When a filter causes an update to be skipped, the outputs continue displaying th
 - Input: `Artist: "N/A"`, `Title: "Great Song"` → Artist cleared, shows: `"Great Song"`
 - Input: `Artist: "John Doe"`, `Title: "N/A"` → Title cleared, shows: `"John Doe"`
 
-**Multiple filters with different actions:**
-```json
-{
-  "filters": [
-    {
-      "type": "pattern",
-      "field": "title",
-      "pattern": "(?i)^(jingle|promo|advert)",
-      "action": "skip"
-    },
-    {
-      "type": "pattern",
-      "field": "artist",
-      "pattern": "^(Unknown Artist|Various)$",
-      "action": "clear"
-    }
-  ]
-}
-```
-Processing order:
-1. First, check if title starts with jingle/promo/advert → if yes, skip entirely
-2. If not skipped, check if artist is a placeholder → if yes, clear artist field
-3. Continue to formatters and outputs
-
 ## Outputs
 
 Control where formatted metadata is sent.
@@ -406,13 +331,13 @@ Control where formatted metadata is sent.
 All outputs receive full metadata (artist, title, duration, etc.) via StructuredText. The table shows additional capabilities:
 
 - **Template Support**: Can use Go template functions to transform values (e.g., `{{.title | upper}}`, `{{printf "%.20s" .title}}`)
-- **Authentication**: Security mechanisms supported
 
 ### Output Configurations
 
 All output types support:
 - `inputs` (required) - Array of input names in priority order
 - `formatters` (optional) - Array of formatter names to apply
+- `settings.delay` and `settings.fallbackDelay` (optional) - Output timing, see [Delays and fallback](#delays-and-fallback)
 
 **Note on Templates**: Template functions (like `{{.title | upper}}`) are only available in outputs with template support (URL, HTTP, WebSocket). Other outputs use the formatted text directly and cannot use template syntax in their configuration.
 
@@ -442,20 +367,6 @@ Outputs never add `delay` or `fallbackDelay` to it. An output with a 27 second d
 
 Clients should show the last update until the output sends the next one. When the current input expires, an available lower-priority input is sent after `delay + fallbackDelay`, unless a new update replaces that pending fallback. To end a track with a fallback text, list such an input on the output, for example a `text` input. Without an available lower-priority input, nothing is sent when the current input expires.
 
-```json
-{
-  "type": "stereotool",
-  "name": "rds",
-  "inputs": ["radio-live", "default-text"],
-  "settings": {
-    "delay": 0,
-    "fallbackDelay": 20,
-    "hostname": "localhost",
-    "port": 8080
-  }
-}
-```
-
 #### Icecast Output
 
 Updates streaming server metadata
@@ -478,8 +389,6 @@ Updates streaming server metadata
 ```
 
 ##### Settings
-- `delay` (optional, default: 0) - Number of seconds to delay metadata updates
-- `fallbackDelay` (optional, default: 0) - Extra seconds, on top of `delay`, before switching to a lower-priority input, see [Delays and fallback](#delays-and-fallback)
 - `server` (required) - Icecast server hostname/IP
 - `port` (required) - Icecast server port
 - `username` (required) - Icecast username (usually "source"). Icecast 2.4 refuses updates with source credentials from another IP than the encoder; use the admin user then, with `tls` on when the network is not trusted
@@ -505,11 +414,7 @@ Writes metadata to the filesystem.
 ```
 
 ##### Settings
-- `delay` (optional, default: 0) - Number of seconds to delay metadata updates
-- `fallbackDelay` (optional, default: 0) - Extra seconds, on top of `delay`, before switching to a lower-priority input, see [Delays and fallback](#delays-and-fallback)
 - `filename` (required) - Full path to output file
-
-**Note**: File output writes the formatted text as-is. To transform text, use formatters like `uppercase`, `lowercase`, `ucwords`, or `rds`. Template functions are not available for file outputs.
 
 #### URL Output
 
@@ -560,103 +465,24 @@ Sends metadata via HTTP GET or POST requests. Supports both GET requests with UR
 ```
 
 ##### Settings
-- `delay` (optional, default: 0) - Number of seconds to delay metadata updates
-- `fallbackDelay` (optional, default: 0) - Extra seconds, on top of `delay`, before switching to a lower-priority input, see [Delays and fallback](#delays-and-fallback)
 - `url` (required) - Target URL (supports Go templates for GET requests)
 - `method` (required) - HTTP method: "GET" or "POST"
 - `bearerToken` (optional) - Authorization bearer token
 - `payloadMapping` (optional) - Custom JSON payload structure for POST requests (see [Custom Payload Mapping](#custom-payload-mapping))
 
-##### HTTP Methods
-
-**GET Requests:**
-- Use Go template syntax in the URL (see [URL Templates](#url-templates-get-requests) below)
-- Supports template functions for value transformation
-- Ideal for services like TuneIn that expect metadata in the URL
-
-**POST Requests:**
-- Send JSON payload in the request body
-- Support custom payload mapping with template syntax (see [Custom Payload Mapping](#custom-payload-mapping))
-- Include bearer token authentication if configured
-- No automatic URL encoding (values are in JSON body, not URL)
-
 ##### URL Templates (GET Requests)
 
 When using GET requests, the URL output supports Go template syntax for dynamic URL construction. **Every value a `{{ }}` action prints is automatically URL-encoded**, after any template functions have run. Text outside the actions is not escaped by the template, except that a space in the query is sent as `%20`.
-
-**Available Template Fields:**
-- `{{.title}}` - Song/track title
-- `{{.artist}}` - Artist name
-- `{{.songID}}` - Unique song identifier
-- `{{.duration}}` - Song duration
-- `{{.formatted_metadata}}` - Complete formatted text after formatters
-- `{{.source}}` - Name of the input providing this metadata
-- `{{.source_type}}` - Type of input (e.g., "dynamic", "url", "text")
-- `{{.updated_at}}` - Update timestamp (RFC3339)
-- `{{.expires_at}}` - Expiration timestamp of the input (RFC3339, empty if none). Excludes the output `delay`, see [Delays and fallback](#delays-and-fallback)
-
-**Template Functions:**
-
-Custom formatting functions:
-- `{{.title | upper}}` - Convert to uppercase
-- `{{.title | lower}}` - Convert to lowercase
-- `{{.title | trim}}` - Remove leading/trailing whitespace
-
-Built-in Go template functions for formatting:
-- `{{.title | urlquery}}` - URL-encode a value (for GET requests this encodes twice, so leave it out)
-- `{{.title | html}}` - HTML-escape special characters
-- `{{.title | js}}` - JavaScript-escape for safe inclusion in JS strings
-- `{{printf "%.20s" .title}}` - Format with printf (truncate to 20 chars)
-- `{{print .artist " - " .title}}` - Concatenate multiple values
-- `{{len .title}}` - Get length of a string
-
-Conditional logic (built-in):
-- `{{if .artist}}{{.artist}} - {{end}}{{.title}}` - Conditional inclusion
-- `{{or .empty .title}}` - Use first non-empty value
-- `{{and .artist .title}}` - Check if both values exist
-
-**Automatic URL Encoding for GET Requests:**
-
-For GET requests, every printed value is automatically URL-encoded. This means special characters like `&`, `?`, `=`, `#` are handled safely without manual intervention:
 
 - With `title: "Rock & Roll"` and `artist: "AC/DC"`
 - Template: `?title={{.title}}&artist={{.artist}}`
 - Result: `?title=Rock+%26+Roll&artist=AC%2FDC`
 
+Templates can use the fields and functions listed under [Available Fields](#available-fields) and [Available Template Functions](#available-template-functions). For GET requests, `{{.type}}` is empty and `urlquery` encodes twice, so leave that function out unless the value goes inside a nested URL.
+
 **Examples:**
 
-Basic template:
-```json
-{
-  "type": "url",
-  "name": "metadata-api",
-  "settings": {
-    "method": "GET",
-    "url": "http://api.example.com/update?title={{.title}}&artist={{.artist}}"
-  }
-}
-```
-
-Using template functions:
-```json
-{
-  "url": "http://api.example.com/update?title={{.title | upper}}&artist={{.artist | lower}}"
-}
-```
-
-Advanced template examples:
-```json
-{
-  "url": "http://api.example.com/update?text={{print .artist \" - \" .title}}"
-}
-```
-
-```json
-{
-  "url": "http://api.example.com/update?title={{printf \"%.30s\" .title}}"
-}
-```
-
+Leave out an empty parameter:
 ```json
 {
   "url": "http://api.example.com/update?{{if .artist}}artist={{.artist}}&{{end}}title={{.title}}"
@@ -669,8 +495,6 @@ Complex URL with path and query parameters:
   "url": "http://api.example.com/station/{{.source}}/song/{{.songID}}?title={{.title}}&artist={{.artist}}&duration={{.duration}}"
 }
 ```
-
-Note: The `urlquery` function is available but typically not needed for GET requests due to automatic encoding. It may be useful in special cases like building encoded values for other purposes.
 
 #### HTTP Output
 
@@ -708,8 +532,6 @@ Serves metadata via GET endpoints with multiple response formats
 ```
 
 ##### Settings
-- `delay` (optional, default: 0) - Number of seconds to delay metadata updates
-- `fallbackDelay` (optional, default: 0) - Extra seconds, on top of `delay`, before switching to a lower-priority input, see [Delays and fallback](#delays-and-fallback)
 - `endpoints` (required) - Array of HTTP endpoints to serve
 
 ##### Endpoint Configuration
@@ -742,8 +564,6 @@ Broadcasts metadata to connected clients with real-time updates.
 ```
 
 ##### Settings
-- `delay` (optional, default: 0) - Number of seconds to delay metadata updates
-- `fallbackDelay` (optional, default: 0) - Extra seconds, on top of `delay`, before switching to a lower-priority input, see [Delays and fallback](#delays-and-fallback)
 - `path` (required) - URL path for WebSocket connections (e.g., "/metadata", "/ws")
 - `heartbeatInterval` (optional, default: 0) - Whole seconds without a message after which a client receives `{"type":"heartbeat"}`. `0` disables the heartbeat. The heartbeat is not affected by `payloadMapping`
 - `payloadMapping` (optional) - Custom JSON message structure (see [Custom Payload Mapping](#custom-payload-mapping))
@@ -809,8 +629,6 @@ Generates DL Plus format for DAB/DAB+ transmission
 ```
 
 ##### Settings
-- `delay` (optional, default: 0) - Number of seconds to delay metadata updates
-- `fallbackDelay` (optional, default: 0) - Extra seconds, on top of `delay`, before switching to a lower-priority input, see [Delays and fallback](#delays-and-fallback)
 - `filename` (required) - Full path to output file
 
 ##### Output Format
@@ -827,7 +645,6 @@ Artist - Song Title
 ```
 
 The output automatically:
-- Calculates accurate artist and title positions from StructuredText field boundaries
 - Generates correct DL_PLUS_TAG entries (type 4 for ARTIST, type 1 for TITLE)
 - Sets DL_PLUS_ITEM_RUNNING=1 for tracks (with artist+title), 0 for station/program info
 - Alternates DL_PLUS_ITEM_TOGGLE between 0 and 1 on each update to indicate content changes
@@ -856,8 +673,6 @@ Updates Stereo Tool's RDS RadioText and streaming song metadata.
 
 ##### Settings
 
-- `delay` (optional, default: 0) - Number of seconds to delay metadata updates
-- `fallbackDelay` (optional, default: 0) - Extra seconds, on top of `delay`, before switching to a lower-priority input, see [Delays and fallback](#delays-and-fallback)
 - `hostname` (required) - Stereo Tool server hostname/IP
 - `port` (required) - Stereo Tool HTTP server port (typically 8080)
 
@@ -895,7 +710,7 @@ Updates Stereo Tool's RDS RadioText and streaming song metadata.
 
 #### Available Template Functions
 
-Custom functions (added for payload mapping):
+Custom functions:
 - `{{.field | upper}}` - Convert to uppercase
 - `{{.field | lower}}` - Convert to lowercase
 - `{{.field | trim}}` - Remove leading/trailing whitespace
@@ -908,31 +723,15 @@ Built-in Go template functions (also available):
 - `{{print .artist " - " .title}}` - Concatenate multiple values
 - `{{len .field}}` - Get length of a string
 - `{{if .artist}}{{.artist}} - {{end}}{{.title}}` - Conditional inclusion
-- `{{or .empty .default}}` - Use first non-empty value
+- `{{or .artist .title}}` - Use first non-empty value
+- `{{and .artist .title}}` - Check if both values exist
 
 #### Default Payloads
 
-When `payloadMapping` is not specified:
+When `payloadMapping` is not specified, URL POST and HTTP `json` send this object, without empty optional fields. WebSocket adds `"type": "metadata_update"`.
 
-URL Output (POST method):
 ```json
 {
-  "formatted_metadata": "Artist - Title",
-  "songID": "12345",
-  "title": "Title",
-  "artist": "Artist",
-  "duration": "3:45",
-  "updated_at": "2023-12-01T15:30:00Z",
-  "expires_at": "2023-12-01T15:33:45Z",
-  "source": "radio-live",
-  "source_type": "dynamic"
-}
-```
-
-WebSocket Output:
-```json
-{
-  "type": "metadata_update",
   "formatted_metadata": "Artist - Title",
   "songID": "12345",
   "title": "Title",
@@ -987,41 +786,6 @@ Output:
 }
 ```
 
-##### Simple Format
-```json
-{
-  "payloadMapping": {
-    "title": "{{.title}}",
-    "artist": "{{.artist}}",
-    "timestamp": "{{.updated_at}}"
-  }
-}
-```
-
-Output:
-```json
-{
-  "title": "Imagine",
-  "artist": "John Lennon",
-  "timestamp": "2023-12-01T15:30:00Z"
-}
-```
-
-##### Mixed Static and Dynamic Content
-```json
-{
-  "payloadMapping": {
-    "message": "Now playing: {{.title}} by {{.artist}}",
-    "station_info": {
-      "name": "My Radio Station",
-      "frequency": "101.5 FM",
-      "region": "Amsterdam"
-    },
-    "expires_at": "{{.expires_at}}"
-  }
-}
-```
-
 ##### Source Tracking
 ```json
 {
@@ -1037,36 +801,9 @@ Output:
 }
 ```
 
-##### Using Template Functions
-```json
-{
-  "payloadMapping": {
-    "title_upper": "{{.title | upper}}",
-    "artist_lower": "{{.artist | lower}}",
-    "clean_text": "{{.formatted_metadata | trim}}",
-    "display": "NOW PLAYING: {{.title | upper}} BY {{.artist | upper}}"
-  }
-}
-```
-
-Output:
-```json
-{
-  "title_upper": "IMAGINE",
-  "artist_lower": "john lennon",
-  "clean_text": "John Lennon - Imagine",
-  "display": "NOW PLAYING: IMAGINE BY JOHN LENNON"
-}
-```
-
 ## Formatters
 
 Transform metadata fields (artist, title) before sending to outputs. Formatters operate on individual fields within StructuredText, preserving field boundaries for accurate position tracking.
-
-**Formatters vs Templates**:
-- **Formatters** apply to ALL output types and transform fields before output processing
-- **Templates** (e.g., `{{.title | upper}}`) are only available in URL, HTTP, and WebSocket outputs
-- Use formatters when you want the same transformation for all outputs, use templates for output-specific formatting
 
 ### Available Formatters
 
@@ -1113,79 +850,9 @@ Smart processing for RDS compliance:
 
 ### Usage
 
-Formatters can be applied individually or chained together in sequence. When multiple formatters are specified, each formatter modifies the StructuredText fields in sequence.
-
-#### Single Formatter
-```json
-{
-  "type": "icecast",
-  "name": "main-stream",
-  "formatters": ["rds"],
-  "settings": {...}
-}
-```
-
-#### Chained Formatters
-```json
-{
-  "type": "icecast",
-  "name": "main-stream",
-  "formatters": ["ucwords", "rds"],
-  "settings": {...}
-}
-```
-Formatters are applied in order: `ucwords` first (converts to title case), then `rds` (applies 64-character limit and RDS compliance).
-
-#### Chaining Examples
-
-**Example 1: Title Case + RDS Compliance**
-```
-Input:    "john lennon - imagine (remastered)"
-ucwords:  "John Lennon - Imagine (Remastered)"
-rds:      "John Lennon - Imagine"
-```
-
-**Example 2: RDS Compliance + Uppercase**
-```json
-{
-  "formatters": ["uppercase", "rds"]
-}
-```
-```
-Input:      "very long artist name feat. someone - very long song title (extended remix)"
-uppercase:  "VERY LONG ARTIST NAME FEAT. SOMEONE - VERY LONG SONG TITLE (EXTENDED REMIX)"
-rds:        "VERY LONG ARTIST NAME FEAT. SOMEONE - VERY LONG SONG TITLE"
-```
-
-**Example 3: Lowercase Only**
-```json
-{
-  "formatters": ["lowercase"]
-}
-```
-```
-Input:     "Artist Name - Song Title"
-lowercase: "artist name - song title"
-```
+Formatters run in the order listed, for example `"formatters": ["ucwords", "rds"]`.
 
 **Note:** The order of formatters matters. For example, `["rds", "uppercase"]` first truncates to 64 characters, then converts to uppercase, while `["uppercase", "rds"]` first converts to uppercase, then truncates. Keep `rds` last: `uppercase` after it can create capitals outside the RDS character set, such as `Ŵ`.
-
-## Features
-
-- **Priority fallback**: Outputs use the first available input in the priority list
-- **Input filtering**: Suppress unwanted metadata (jingles, test tracks, placeholders) before it reaches outputs
-- **Configurable delays**: Synchronizes timing across different outputs, with a separate fallback delay that bridges short gaps between tracks
-- **Input expiration**: Dynamic inputs expire automatically; URL inputs can use an expiry field from their JSON response
-- **Prefix/suffix support**: Adds station branding to inputs
-- **Text formatting**: Transform metadata with formatters (uppercase, title case, RDS compliance)
-- **Web dashboard**: Real-time status at http://localhost:9000 with WebSocket updates and a connection status indicator
-
-## API
-
-### Update Metadata
-```bash
-curl "http://localhost:9000/input/dynamic?input=radio-live&title=Song&artist=Artist&duration=03:45"
-```
 
 ## Command-line options
 
@@ -1193,17 +860,9 @@ curl "http://localhost:9000/input/dynamic?input=radio-live&title=Song&artist=Art
 -config string
     Path to the JSON configuration file (default: config.json)
 -healthcheck string
-    Request the given URL and exit successfully when it returns a 2xx status. Redirects are not followed
+    Request the given URL, for example http://127.0.0.1:9000/, and exit successfully when it returns a 2xx status. Redirects are not followed
 -version
     Print the version, commit, and build time, then exit
-```
-
-Run `./zwfm-metadata -help` to print the built-in help. Examples:
-
-```bash
-./zwfm-metadata -config /etc/zwfm-metadata/config.json
-./zwfm-metadata -healthcheck http://127.0.0.1:9000/
-./zwfm-metadata -version
 ```
 
 ## Development
@@ -1220,18 +879,9 @@ bun install --frozen-lockfile
 bun run lint
 ```
 
-Set `"debug": true` in `config.json` for detailed logging.
-
 ### Extending
 
-See `EXTENDING.md` for detailed guidance on adding new inputs, outputs, formatters, and filters. Key patterns include:
-
-- All outputs receive `*core.StructuredText` with full metadata access
-- Filters implement `core.Filter` interface (accept/reject semantics)
-- Formatters implement `core.Formatter` interface (text transformation)
-- Using `ConvertStructuredText()` (outputs package) for JSON/webhook payloads
-- Embedding base types (`core.InputBase`, `core.OutputBase`) for common functionality
-- Using `core.PassiveComponent` for components without background tasks
+See [EXTENDING.md](EXTENDING.md) for adding inputs, outputs, formatters, and filters.
 
 ## License
 

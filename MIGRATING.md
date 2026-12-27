@@ -22,26 +22,9 @@ The old setting must be removed. V3 rejects unknown component settings during st
 
 ## Output delays
 
-`delay` still applies to every update. The new `fallbackDelay` is added when an output moves to an input lower in its priority list:
+`delay` still applies to every update. The new `fallbackDelay` (default `0`) is added when an output moves to an input lower in its priority list, see [Delays and fallback](README.md#delays-and-fallback). The first update after startup and moves to a higher-priority input use only `delay`.
 
-```json
-{
-  "type": "stereotool",
-  "name": "rds",
-  "inputs": ["radio-live", "default-text"],
-  "formatters": ["rds"],
-  "settings": {
-    "delay": 0,
-    "fallbackDelay": 20,
-    "hostname": "localhost",
-    "port": 8080
-  }
-}
-```
-
-If this output is showing `radio-live` when that input expires, `default-text` is sent after 20 seconds. A new `radio-live` update during that wait cancels the fallback. If `default-text` changes while it is waiting, the full timer starts again. The first update after startup and moves to a higher-priority input use only `delay`.
-
-`fallbackDelay` defaults to `0`. Both delay values are whole seconds and cannot be negative. Outputs with little or no normal delay generally need 15 to 30 seconds to hide short gaps. Outputs that already have about 10 seconds of delay often need no extra fallback delay.
+Outputs with little or no normal delay generally need a `fallbackDelay` of 15 to 30 seconds to hide short gaps.
 
 ## Configuration validation
 
@@ -55,8 +38,6 @@ V3 centralizes more validation at startup and rejects invalid or ambiguous setti
 - invalid payload templates.
 
 An HTTP endpoint that used `"responseType": "custom"` with a payload mapping must use `"responseType": "json"` in v3. The payload mapping itself is unchanged.
-
-The existing validation for URL schemes, polling intervals, HTTP methods, and URL templates still applies.
 
 These checks do not replace validation of every external service or application-specific value. Start the new binary with the production configuration before switching traffic.
 
@@ -83,61 +64,15 @@ Each output now includes `fallbackDelay` next to `delay`. In Go, `core.OutputSta
 
 ### Raw configuration settings
 
-`config.InputConfig.Settings` and `config.OutputConfig.Settings` changed from `map[string]any` to `json.RawMessage`. JSON configuration files do not need a change, but Go code that constructs config values directly does:
+`config.InputConfig.Settings` and `config.OutputConfig.Settings` changed from `map[string]any` to `json.RawMessage`. JSON configuration files do not need a change, but Go code that constructs config values directly does.
 
-```go
-cfg := config.OutputConfig{
-    Type:   "file",
-    Name:   "archive",
-    Inputs: []string{"radio-live"},
-    Settings: json.RawMessage(`{"filename": "/tmp/metadata.txt"}`),
-}
-```
-
-`utils.ParseJSONSettings` now decodes that raw JSON directly and returns a value. Remove the old pointer dereference:
-
-```go
-// v2
-settings, err := utils.ParseJSONSettings[config.FileOutputConfig](cfg.Settings)
-output := outputs.NewFileOutput(cfg.Name, *settings)
-
-// v3
-settings, err := utils.ParseJSONSettings[config.FileOutputConfig](cfg.Settings)
-output := outputs.NewFileOutput(cfg.Name, settings)
-```
+`utils.ParseJSONSettings` now decodes that raw JSON directly and returns a value instead of a pointer.
 
 An absent or empty `Settings` value now decodes to the zero value of the target type. Unknown keys are rejected instead of silently ignored, so `delay` and `fallbackDelay` must not be in the JSON passed to `ParseJSONSettings` for an output config. Supply timing via `core.OutputSpec.Timing` instead (see below).
 
 ### Router registration
 
-`AddInput` and `AddOutput` now receive complete, immutable specs. Register every input before any output that refers to it:
-
-```go
-router := core.NewMetadataRouter()
-
-if err := router.AddInput(input, core.InputSpec{
-    Type:        "custom",
-    Prefix:      "Now playing: ",
-    Suffix:      " on ZuidWest FM",
-    Filters:     inputFilters,
-    FilterNames: []string{"pattern"},
-}); err != nil {
-    return err
-}
-
-if err := router.AddOutput(output, core.OutputSpec{
-    Type:           "custom",
-    Inputs:         []string{input.GetName()},
-    Formatters:     outputFormatters,
-    FormatterNames: []string{"rds"},
-    Timing: core.OutputTiming{
-        Delay:         2,
-        FallbackDelay: 20,
-    },
-}); err != nil {
-    return err
-}
-```
+`AddInput` and `AddOutput` now receive complete, immutable specs, see `setupInput` and `setupOutput` in [`main.go`](main.go). Register every input before any output that refers to it.
 
 The following v2 configuration methods no longer exist; move their values into the corresponding spec:
 
@@ -156,21 +91,9 @@ The following v2 configuration methods no longer exist; move their values into t
 
 The old router getters for those separate maps were also removed. Use `GetInputStatus` or `GetOutputStatus` when you need a complete status snapshot. The exported `InputPrefixSuffix`, `ScheduledUpdate`, and `Timeline` types were router implementation details and have also been removed.
 
-With a zero-value `OutputTiming`, both delays are zero. `AddOutput` rejects negative timing and requires at least one unique, registered input. Inputs and outputs cannot be added after `Start`.
-
 ### Custom outputs
 
-The v3 `core.Output` interface is:
-
-```go
-type Output interface {
-    Start(ctx context.Context) error
-    GetName() string
-    Send(st *StructuredText) error
-}
-```
-
-Change every custom `Send` method to return its delivery error. The router logs that error, treats the text at the destination as unknown, and sends the update again after 1 second. That wait doubles up to 30 seconds and ends when a send succeeds, a newer update arrives, or the input is no longer available. In that last case the output falls back after its usual delays, even if that is the text it showed before. An update can therefore arrive more than once.
+`Send` must now return its delivery error and `GetDelay` is gone from `core.Output`. See [Shared rules](EXTENDING.md#shared-rules) for how the router handles that error.
 
 `OutputBase` now stores only the name. Remove calls to `SetDelay`; remove custom uses of `GetDelay` where they are no longer needed. Shared timing belongs in `OutputSpec.Timing`, not in an output-specific config struct.
 
@@ -205,12 +128,7 @@ Handle these errors during startup. They report invalid expiration types, respon
 
 ### Payload and HTTP helpers
 
-`outputs.ConvertStructuredTextWithType` was removed. Set the type explicitly:
-
-```go
-metadata := outputs.ConvertStructuredText(st)
-metadata.Type = "custom"
-```
+`outputs.ConvertStructuredTextWithType` was removed. Call `outputs.ConvertStructuredText` and set `Type` on the result.
 
 `NewPayloadMapper(nil)` now returns a nil mapper and nil error. Calling `mapper.Apply(metadata)` is valid even when `mapper` is nil; it passes the metadata through unchanged. Invalid templates are returned as constructor errors instead of being logged and retained as raw strings.
 
