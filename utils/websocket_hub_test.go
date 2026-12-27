@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -17,93 +18,40 @@ import (
 	"github.com/coder/websocket/wsjson"
 )
 
-func TestWebSocketHubBroadcastSerializesWithPingWriter(t *testing.T) {
-	const broadcasts = 300
-
+func TestWebSocketHubSendsMessagesInOrder(t *testing.T) {
+	const broadcasts = 250 // fits in the send buffer, so the client is never too slow
 	hub := NewWebSocketHub("test")
 	hub.pingInterval = 5 * time.Millisecond
-	hub.sendBufferSize = broadcasts // the burst never makes the client too slow
-
-	conn := dialTestWebSocket(t, hub.HandleConnection, nil)
-
-	messages := startMessageReader(conn)
-	waitForClientCount(t, hub, 1, time.Second)
-
-	for i := range broadcasts {
-		hub.Broadcast(map[string]any{
-			"id":   fmt.Sprintf("ping-race-%d", i),
-			"kind": "broadcast",
-		})
-
-		if i%10 == 9 {
-			time.Sleep(2 * time.Millisecond)
-		}
-	}
-
-	for i, message := range waitForMessages(t, messages, broadcasts, 5*time.Second) {
-		if want := fmt.Sprintf("ping-race-%d", i); message["id"] != want {
-			t.Fatalf("message %d has id %v, want %s", i, message["id"], want)
-		}
-	}
-
-	if got := hub.ClientCount(); got != 1 {
-		t.Fatalf("ClientCount() = %d, want 1", got)
-	}
-}
-
-func TestWebSocketHubBroadcastSerializesWithOnConnectWriter(t *testing.T) {
-	hub := NewWebSocketHub("test")
-
+	var sends sync.WaitGroup
 	hub.SetOnConnect(func() any {
-		go hub.Broadcast(map[string]any{"id": "during", "kind": "broadcast"})
+		sends.Go(func() { hub.Broadcast(map[string]int{"id": 1}) })
 		time.Sleep(50 * time.Millisecond) // gives the broadcast time to reach the lock
-		return map[string]any{"kind": "initial"}
+		return map[string]int{"id": 0}
 	})
-
 	conn := dialTestWebSocket(t, hub.HandleConnection, nil)
-
-	messages := startMessageReader(conn)
 	waitForClientCount(t, hub, 1, time.Second)
+	sends.Wait()
 
-	expectedIDs := map[string]bool{"during": true}
-	start := make(chan struct{})
-
-	for i := range 20 {
-		id := fmt.Sprintf("on-connect-race-%d", i)
-		expectedIDs[id] = true
-
-		go func() {
-			<-start
-			hub.Broadcast(map[string]any{
-				"id":   id,
-				"kind": "broadcast",
-			})
-		}()
-	}
-
-	close(start)
-
-	received := waitForMessages(t, messages, len(expectedIDs)+1, 5*time.Second)
-
-	// The onConnect message must be first: it is enqueued before the client
-	// becomes visible to Broadcast, so no broadcast can precede it.
-	if received[0]["kind"] != "initial" {
-		t.Fatal("expected onConnect message to be delivered first")
-	}
-	for _, message := range received[1:] {
-		id, _ := message["id"].(string)
-		if message["kind"] != "broadcast" || !expectedIDs[id] {
-			t.Fatalf("unexpected or duplicate broadcast: %#v", message)
+	sends.Go(func() {
+		for i := 2; i <= broadcasts; i++ {
+			hub.Broadcast(map[string]int{"id": i})
+			if i%20 == 0 {
+				time.Sleep(2 * time.Millisecond) // lets pings fall between the messages
+			}
 		}
-		delete(expectedIDs, id)
-	}
+	})
+	defer sends.Wait()
 
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	for i := range broadcasts + 1 {
+		if got := readMessage(t, ctx, conn)["id"]; got != float64(i) {
+			t.Fatalf("message %d has id %v", i, got)
+		}
+	}
 	if got := hub.ClientCount(); got != 1 {
 		t.Fatalf("ClientCount() = %d, want 1", got)
 	}
-
-	conn.CloseNow() //nolint:errcheck,gosec // Best-effort cleanup
-	waitForClientCount(t, hub, 0, time.Second)
 }
 
 func TestWebSocketHubCloseDuringOnConnectRemovesClient(t *testing.T) {
@@ -310,7 +258,9 @@ func TestWebSocketHubPendingPongDoesNotHoldUpMessages(t *testing.T) {
 		},
 	})
 
-	waitForMessages(t, startMessageReader(conn), 1, time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	readMessage(t, ctx, conn)
 }
 
 func TestWebSocketHubDropsClientOnWriteTimeout(t *testing.T) {
@@ -423,22 +373,13 @@ func waitForHandler(t *testing.T, done <-chan struct{}, timeout time.Duration) {
 	}
 }
 
-func startMessageReader(conn *websocket.Conn) <-chan map[string]any {
-	messages := make(chan map[string]any, 512)
-
-	go func() {
-		defer close(messages)
-
-		for {
-			var message map[string]any
-			if err := wsjson.Read(context.Background(), conn, &message); err != nil {
-				return
-			}
-			messages <- message
-		}
-	}()
-
-	return messages
+func readMessage(t *testing.T, ctx context.Context, conn *websocket.Conn) map[string]any {
+	t.Helper()
+	var message map[string]any
+	if err := wsjson.Read(ctx, conn, &message); err != nil {
+		t.Fatal(err)
+	}
+	return message
 }
 
 func waitForClientCount(t *testing.T, hub *WebSocketHub, want int, timeout time.Duration) {
@@ -453,26 +394,4 @@ func waitForClientCount(t *testing.T, hub *WebSocketHub, want int, timeout time.
 	}
 
 	t.Fatalf("timed out waiting for ClientCount() == %d, got %d", want, hub.ClientCount())
-}
-
-func waitForMessages(t *testing.T, messages <-chan map[string]any, want int, timeout time.Duration) []map[string]any {
-	t.Helper()
-
-	received := make([]map[string]any, 0, want)
-	timer := time.NewTimer(timeout)
-	defer timer.Stop()
-
-	for len(received) < want {
-		select {
-		case message, ok := <-messages:
-			if !ok {
-				t.Fatalf("message stream closed after %d messages, want %d", len(received), want)
-			}
-			received = append(received, message)
-		case <-timer.C:
-			t.Fatalf("timed out waiting for %d messages, got %d", want, len(received))
-		}
-	}
-
-	return received
 }

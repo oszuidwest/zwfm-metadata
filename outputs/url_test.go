@@ -64,35 +64,8 @@ func TestURLOutputReportsRedirect(t *testing.T) {
 }
 
 func TestURLOutputEscapesTemplateValuesByURLComponent(t *testing.T) {
-	var escapedPath, rawQuery, title string
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		escapedPath = r.URL.EscapedPath()
-		rawQuery = r.URL.RawQuery
-		title = r.URL.Query().Get("title")
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	t.Cleanup(server.Close)
-
-	output, err := NewURLOutput("test", config.URLOutputConfig{
-		URL:    server.URL + "/metadata/{{.title}}?title={{.title}}",
-		Method: http.MethodGet,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := output.Send(&core.StructuredText{Title: "Foo Bar/Baz+Q"}); err != nil {
-		t.Fatal(err)
-	}
-
-	if escapedPath != "/metadata/Foo%20Bar%2FBaz+Q" {
-		t.Errorf("escaped path = %q, want %q", escapedPath, "/metadata/Foo%20Bar%2FBaz+Q")
-	}
-	if rawQuery != "title=Foo+Bar%2FBaz%2BQ" {
-		t.Errorf("raw query = %q, want %q", rawQuery, "title=Foo+Bar%2FBaz%2BQ")
-	}
-	if title != "Foo Bar/Baz+Q" {
-		t.Errorf("title query value = %q, want %q", title, "Foo Bar/Baz+Q")
-	}
+	checkRequestURI(t, http.MethodGet, "/metadata/{{.title}}?title={{.title}}", "Foo Bar/Baz+Q",
+		"/metadata/Foo%20Bar%2FBaz+Q?title=Foo+Bar%2FBaz%2BQ")
 }
 
 func TestURLOutputEscapesAfterTemplateFunctions(t *testing.T) {
@@ -115,23 +88,7 @@ func TestURLOutputEscapesAfterTemplateFunctions(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.template, func(t *testing.T) {
-			var rawQuery string
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				rawQuery = r.URL.RawQuery
-				w.WriteHeader(http.StatusNoContent)
-			}))
-			t.Cleanup(server.Close)
-
-			output, err := NewURLOutput("test", config.URLOutputConfig{URL: server.URL + "?t=" + tt.template, Method: http.MethodGet})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := output.Send(&core.StructuredText{Title: " Caféine "}); err != nil {
-				t.Fatal(err)
-			}
-			if want := "t=" + tt.want; rawQuery != want {
-				t.Errorf("raw query = %q, want %q", rawQuery, want)
-			}
+			checkRequestURI(t, http.MethodGet, "?t="+tt.template, " Caféine ", "/?t="+tt.want)
 		})
 	}
 }
@@ -149,23 +106,28 @@ func TestURLOutputEncodesLiteralQuerySpaces(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var rawQuery string
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				rawQuery = r.URL.RawQuery
-				w.WriteHeader(http.StatusNoContent)
-			}))
-			t.Cleanup(server.Close)
-
-			output, err := NewURLOutput("test", config.URLOutputConfig{URL: server.URL + "?" + tt.query, Method: tt.method})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := output.Send(&core.StructuredText{Title: "Song"}); err != nil {
-				t.Fatal(err)
-			}
-			if rawQuery != tt.want {
-				t.Errorf("raw query = %q, want %q", rawQuery, tt.want)
-			}
+			checkRequestURI(t, tt.method, "?"+tt.query, "Song", "/?"+tt.want)
 		})
+	}
+}
+
+func checkRequestURI(t *testing.T, method, target, title, want string) {
+	t.Helper()
+	var got string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.RequestURI
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+
+	output, err := NewURLOutput("test", config.URLOutputConfig{URL: server.URL + target, Method: method})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := output.Send(&core.StructuredText{Title: title}); err != nil {
+		t.Fatal(err)
+	}
+	if got != want {
+		t.Errorf("request URI = %q, want %q", got, want)
 	}
 }
