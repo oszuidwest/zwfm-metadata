@@ -174,9 +174,9 @@ Polls external APIs
 - `url` (required) - HTTP or HTTPS URL to poll for metadata. A response over 1 MiB after decompression counts as a failed poll
 - `pollingInterval` (required) - Number of seconds between HTTP requests, at least 1
 - `jsonParsing` (optional, default: false) - Parses the response as JSON
-- `jsonKey` (required if jsonParsing=true) - Dot-notation path to extract the value (e.g., `"data.song.title"`)
+- `jsonKey` (required if jsonParsing=true) - Dot-notation path to extract the value (e.g., `"data.song.title"`). `null` makes this input unavailable
 - `expiryKey` (optional) - Dot-notation path to the expiry value in the JSON response. When set, the expiry is parsed and used for metadata expiration. When the expiry is reached, the input polls immediately and the interval starts again from there.
-- `expiryFormat` (optional) - Go reference-time layout used to parse the expiry value, for example `"2006-01-02T15:04:05Z07:00"`. Omit it to use RFC3339.
+- `expiryFormat` (optional) - Go reference-time layout used to parse the expiry value, for example `"2006-01-02T15:04:05Z07:00"`. Omit it to use RFC3339. If the layout has no time zone, the time is read as UTC.
 
 When a poll leaves the input without current metadata (the track has expired, the title is empty, or no poll has succeeded yet), the input polls again after 1, 2, 4, 8, ... seconds, as long as that is sooner than the next regular poll. With an interval of 30 seconds that is at most 5 extra requests. After that only the regular interval remains until there is current metadata again.
 

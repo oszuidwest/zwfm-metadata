@@ -26,9 +26,11 @@ func TestURLInputParseJSON(t *testing.T) {
 		wantExpiry *time.Time
 		wantOK     bool
 	}{
-		{name: "nested title and expiry", body: `{"now":{"title":"Song","expiry":"2026-09-11T12:00:00Z"}}`, jsonKey: "now.title", expiryKey: "now.expiry", wantTitle: "Song", wantExpiry: &wantExpiry, wantOK: true},
-		{name: "invalid expiry", body: `{"title":"Song","expiry":"later"}`, jsonKey: "title", expiryKey: "expiry", wantTitle: "Song", wantOK: true},
+		{name: "nested title and expiry", body: `{"now":{"title":" Song\n","expiry":"2026-09-11T12:00:00Z"}}`, jsonKey: "now.title", expiryKey: "now.expiry", wantTitle: "Song", wantExpiry: &wantExpiry, wantOK: true},
+		{name: "number and invalid expiry", body: `{"title":1000000,"expiry":"later"}`, jsonKey: "title", expiryKey: "expiry", wantTitle: "1000000", wantOK: true},
 		{name: "missing title", body: `{}`, jsonKey: "title"},
+		{name: "null title", body: `{"title":null}`, jsonKey: "title", wantOK: true},
+		{name: "object as title", body: `{"title":{"text":"Song"}}`, jsonKey: "title"},
 	}
 
 	for _, tt := range tests {
@@ -69,11 +71,11 @@ func TestURLInputPollRejectsUnsuccessfulStatus(t *testing.T) {
 }
 
 func TestURLInputPollBodyLimit(t *testing.T) {
-	for _, size := range []int{maxBodyBytes, maxBodyBytes + 1} {
+	for size, want := range map[int]string{maxBodyBytes: "Song", maxBodyBytes + 1: "previous"} {
 		// The handler only ends an oversized response once the client hangs up,
 		// so reading past the limit runs into the deadline below.
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			_, _ = w.Write([]byte(strings.Repeat("a", size)))
+			_, _ = w.Write([]byte("Song" + strings.Repeat("\n", size-len("Song"))))
 			if size > maxBodyBytes {
 				w.(http.Flusher).Flush()
 				<-r.Context().Done()
@@ -93,8 +95,8 @@ func TestURLInputPollBodyLimit(t *testing.T) {
 			t.Errorf("%d-byte response was read past the limit", size)
 		}
 		cancel()
-		if accepted := input.GetMetadata().Title != "previous"; accepted != (size <= maxBodyBytes) {
-			t.Errorf("%d-byte response accepted = %v", size, accepted)
+		if title := input.GetMetadata().Title; title != want {
+			t.Errorf("%d-byte response: title of %d bytes, want %q", size, len(title), want)
 		}
 	}
 }
