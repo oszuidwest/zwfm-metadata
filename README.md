@@ -686,7 +686,7 @@ Updates Stereo Tool's RDS RadioText and streaming song metadata.
 - Uses Stereo Tool 11's undocumented JSON API: `9985` for RadioText and `6751` for Song. Stereo Tool answers a refused update with HTTP 200, so the output reads the response and reports it as an error. The generic plugin build has no Song field, and that is not reported.
 - Escapes the characters Stereo Tool reads as RDS text formatting (`/`, `:`, `<`, `>`, `|` and `\`) in the RadioText field, so they are sent as text. Stereo Tool's JSON API cuts text off at its quote character, so a title with both a double quote and an apostrophe has its double quote sent as `'`.
 - Requires the `rds` formatter to enforce the 64-character RadioText limit and clean the input.
-- Keep `Input character encoding` in Stereo Tool on UTF-8. In Raw RDS characters mode the UTF-8 this output sends goes on air unconverted.
+- Converts RadioText to the codes of the RDS character table itself and sets `Input character encoding` in Stereo Tool to Raw RDS characters before every text. In UTF-8 mode Stereo Tool sends a few characters with a wrong code, so radios that follow the table show `Ke$ha` as `Ke¤ha`. The setting applies to all RDS texts, so a PS, Long PS or PTYN text entered in Stereo Tool itself must be plain ASCII.
 - Stereo Tool's Current RadioText monitor shows the raw RDS bytes, so `ø` shows as `�` there while the signal is correct. See [#39](https://github.com/oszuidwest/zwfm-metadata/issues/39).
 
 ### Custom Payload Mapping
@@ -839,13 +839,12 @@ Radio Data System formatter (64-character limit)
 
 Smart processing for RDS compliance:
 - **HTML cleaning**: Replaces HTML tags such as `<b>` and `<br>` by a space. A `<` without a closing `>`, as in `AC</DC`, stays. Entities such as `&amp;` are already decoded by the input
-- **RDS character set**: Keeps the characters of the basic RDS character set that Stereo Tool 11.06 sends correctly, and converts the rest to the closest match. Examples:
-  - `BLØF`, `Café` and `Straße` stay as they are
+- **RDS character set**: Keeps the characters of the basic RDS character set and converts the rest to the closest match. Examples:
+  - `BLØF`, `Café`, `Ke$ha` and `€` stay as they are
   - `Ł` → `L`, while `ódź` stays as it is
   - Characters without a match are dropped
 
-- **Punctuation**: Converts typographic quotes, dashes, ellipses and non-breaking spaces to ASCII (`Don’t` → `Don't`), and `€` to `EUR`
-- **Dollar sign**: Converts `$` to `S` (`Ke$ha` → `KeSha`), because radios that follow the RDS table show the `$` from Stereo Tool as `¤`
+- **Punctuation**: Converts typographic quotes, dashes, ellipses and non-breaking spaces to ASCII (`Don’t` → `Don't`). `^` and `~` become `-` and a backtick becomes `'`, because the RDS table lacks them
 - **Single-line output**: Converts newlines (`\n`, `\r`) and tabs (`\t`) to spaces for RDS displays
 - **Smart shortening**: Runs only while the complete output, including prefix and suffix, exceeds 64 characters. A prefix and suffix of more than 48 characters together are left out then. It rechecks the length after every step, and a step never empties the artist or title:
   1. Splits a title without an artist at the first ` - `, because URL and text inputs deliver both in one field

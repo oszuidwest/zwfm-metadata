@@ -37,14 +37,18 @@ func TestStereoToolOutput_FieldIDs(t *testing.T) {
 	st := &core.StructuredText{Artist: "Artist", Separator: "/", Title: "Title & More + 100%?"}
 	got := stereoToolRequests(t, st, func(r *http.Request) string { return r.RequestURI })
 
-	// Pins the wire contract: Streaming Output Song and FM RDS Radio Text, each as
-	// {"<id>":{"forced":"1","new_value":...}} percent-encoded with spaces as %20.
-	// Only RadioText escapes the "/", as %5C%2F.
-	requestURI := func(id, slash string) string {
-		return "/json-1/lis%7B%22" + id + "%22%3A%7B%22forced%22%3A%221%22%2C" +
-			"%22new_value%22%3A%22Artist" + slash + "Title%20%26%20More%20%2B%20100%25%3F%22%7D%7D"
+	// Pins the wire contract: Input character encoding, Streaming Output Song and FM RDS
+	// Radio Text, each as {"<id>":{"forced":"1","new_value":...}} percent-encoded with
+	// spaces as %20. Only RadioText escapes the "/", as %5C%2F.
+	requestURI := func(id, value string) string {
+		return "/json-1/lis%7B%22" + id + "%22%3A%7B%22forced%22%3A%221%22%2C%22new_value%22%3A%22" + value + "%22%7D%7D"
 	}
-	if want := []string{requestURI("6751", "%2F"), requestURI("9985", "%5C%2F")}; !slices.Equal(got, want) {
+	want := []string{
+		requestURI("544", "2"),
+		requestURI("6751", "Artist%2FTitle%20%26%20More%20%2B%20100%25%3F"),
+		requestURI("9985", "Artist%5C%2FTitle%20%26%20More%20%2B%20100%25%3F"),
+	}
+	if !slices.Equal(got, want) {
 		t.Errorf("request URIs = %q, want %q", got, want)
 	}
 }
@@ -58,12 +62,14 @@ func TestStereoToolOutput_SendsValuesLiterally(t *testing.T) {
 		{metadata: `A/B: <C> D|E\F`, wantSong: `"A/B: <C> D|E\F"`, wantRT: `"A\/B\: \<C\> D\|E\\F"`},
 		{metadata: `Say "Hello"`, wantSong: `'Say "Hello"'`, wantRT: `'Say "Hello"'`},
 		{metadata: `Don't "Stop"`, wantSong: `"Don't 'Stop'"`, wantRT: `"Don't 'Stop'"`},
+		{metadata: `Ke$ha Café Ж`, wantSong: `"Ke$ha Café Ж"`, wantRT: "\"Ke\xabha Caf\x82 \""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.metadata, func(t *testing.T) {
 			st := &core.StructuredText{Title: tt.metadata}
 			got := stereoToolRequests(t, st, func(r *http.Request) string { return r.URL.Path })
 			want := []string{
+				`/json-1/lis{"544":{"forced":"1","new_value":"2"}}`,
 				`/json-1/lis{"6751":{"forced":"1","new_value":` + tt.wantSong + `}}`,
 				`/json-1/lis{"9985":{"forced":"1","new_value":` + tt.wantRT + `}}`,
 			}
@@ -80,7 +86,7 @@ func TestStereoToolOutput_ReturnsFieldErrors(t *testing.T) {
 	})
 
 	err := output.Send(&core.StructuredText{Title: "Artist - Title"})
-	for _, field := range []string{"Streaming Output Song", "FM RDS Radio Text"} {
+	for _, field := range []string{"Streaming Output Song", "Input character encoding"} {
 		if err == nil || !strings.Contains(err.Error(), field) {
 			t.Errorf("Send() error = %v, want an error for %s", err, field)
 		}
@@ -106,9 +112,12 @@ func TestStereoToolOutput_ChecksResponseBody(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			output := newTestStereoToolOutput(t, func(w http.ResponseWriter, r *http.Request) {
-				body := tt.radioText
-				if strings.Contains(r.URL.Path, "6751") {
+				body := stereoToolStored
+				switch {
+				case strings.Contains(r.URL.Path, "6751"):
 					body = tt.song
+				case strings.Contains(r.URL.Path, "9985"):
+					body = tt.radioText
 				}
 				_, _ = w.Write([]byte(body))
 			})

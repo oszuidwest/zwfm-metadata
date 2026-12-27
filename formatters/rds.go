@@ -2,6 +2,7 @@ package formatters
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -15,17 +16,16 @@ const maxRDSLength = 64
 // maxRDSAffix leaves 16 characters for the song, including the separator.
 const maxRDSAffix = 48
 
-// rdsCharset holds the non-ASCII characters of the basic RDS character set (IEC 62106-4
-// Table 4) that Stereo Tool 11.06 puts on air with the code from that table, measured
-// on its composite output. One row per table column. Other characters are transliterated.
-const rdsCharset = "áàéèíìóòúùÑÇŞßĲ" +
-	"âäêëîïôöûüñçşğĳ" +
-	"α©‰Ğěňőπ£" +
-	"¹²³±İńűµ¿÷°¼½¾§" +
+// rdsCharset holds codes 0x80 to 0xFE of the basic RDS character set (IEC 62106-4
+// Table 4) in code order, one row per table column. Other characters are transliterated.
+var rdsCharset = []rune("áàéèíìóòúùÑÇŞß¡Ĳ" +
+	"âäêëîïôöûüñçşğıĳ" +
+	"ªα©‰Ğěňőπ€£$←↑→↓" +
+	"º¹²³±İńűµ¿÷°¼½¾§" +
 	"ÁÀÉÈÍÌÓÒÚÙŘČŠŽĐĿ" +
 	"ÂÄÊËÎÏÔÖÛÜřčšžđŀ" +
-	"ÃÅÆŒÝÕØÞŊŔĆŚŹŦ" +
-	"ãåæœŵýõøþŋŕćśźŧ"
+	"ÃÅÆŒŷÝÕØÞŊŔĆŚŹŦð" +
+	"ãåæœŵýõøþŋŕćśźŧ")
 
 var (
 	// bracketRegex matches [...] and (...), the latter with one nested level.
@@ -38,7 +38,7 @@ var (
 // multiCharMappings maps Unicode characters that expand to multiple ASCII characters.
 var multiCharMappings = map[rune]string{
 	'ﬁ': "fi", 'ﬂ': "fl", 'ﬀ': "ff", 'ﬃ': "ffi", 'ﬄ': "ffl",
-	'…': "...", '€': "EUR",
+	'…': "...",
 	'ﬅ': "st", 'ﬆ': "st",
 	'ǈ': "Lj", 'ǉ': "lj", 'Ǉ': "LJ",
 	'ǋ': "Nj", 'ǌ': "nj", 'Ǌ': "NJ",
@@ -54,15 +54,9 @@ var nonASCIIToASCII = map[rune]rune{
 	// Nordic/Scandinavian
 	'ø': 'o', 'Ø': 'O',
 	// Icelandic
-	'ð': 'd', 'Ð': 'D',
+	'Ð': 'D',
 	// Slavic/Vietnamese
-	'ł': 'l', 'Ł': 'L', 'đ': 'd', 'Đ': 'D', 'ħ': 'h', 'Ħ': 'H',
-	// Turkish
-	'ı': 'i',
-	// Catalan
-	'ŀ': 'l', 'Ŀ': 'L',
-	// Sami
-	'ŋ': 'n', 'Ŋ': 'N', 'ŧ': 't', 'Ŧ': 'T',
+	'ł': 'l', 'Ł': 'L', 'ħ': 'h', 'Ħ': 'H',
 	// Additional stroke variants
 	'ƀ': 'b', 'Ƀ': 'B', 'ɉ': 'j', 'Ɉ': 'J', 'ƶ': 'z', 'Ƶ': 'Z',
 }
@@ -188,15 +182,31 @@ func truncateAtWord(s string, maxRunes int) string {
 	return strings.TrimSpace(string(truncated))
 }
 
-// filterVisibleText keeps printable ASCII and rdsCharset, writes $ as S and all white space
-// as spaces, and transliterates the rest per character.
+// EncodeRDS converts formatted text to the codes of the basic RDS character set.
+func EncodeRDS(text string) string {
+	var b strings.Builder
+	for _, r := range text {
+		if i := slices.Index(rdsCharset, r); i >= 0 {
+			b.WriteByte(byte(0x80 + i)) //nolint:gosec // The table ends at 0xFE.
+		} else if r < 0x80 {
+			b.WriteByte(byte(r)) //nolint:gosec // ASCII fits in a byte.
+		}
+	}
+	return b.String()
+}
+
+// filterVisibleText keeps printable ASCII and rdsCharset, writes all white space as spaces,
+// and transliterates the rest per character. The RDS table has other characters at the
+// codes of ^, ` and ~.
 func filterVisibleText(text string) string {
 	var b strings.Builder
 	for _, r := range norm.NFC.String(text) {
 		switch {
-		case r == '$': // Stereo Tool sends 0x24, which is ¤ in the RDS table.
-			b.WriteByte('S')
-		case r >= 32 && r <= 126, strings.ContainsRune(rdsCharset, r):
+		case r == '`':
+			b.WriteByte('\'')
+		case r == '^', r == '~':
+			b.WriteByte('-')
+		case r >= 32 && r <= 126, slices.Contains(rdsCharset, r):
 			b.WriteRune(r)
 		case unicode.IsSpace(r):
 			b.WriteByte(' ')

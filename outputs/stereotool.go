@@ -13,6 +13,7 @@ import (
 
 	"zwfm-metadata/config"
 	"zwfm-metadata/core"
+	"zwfm-metadata/formatters"
 	"zwfm-metadata/utils"
 )
 
@@ -44,7 +45,12 @@ func (i *StereoToolOutput) Send(st *core.StructuredText) error {
 		}
 	})
 	wg.Go(func() {
-		radioTextErr = i.updateField("9985", "FM RDS Radio Text", rdsTextEscaper.Replace(metadata))
+		// 2 is "Raw RDS characters". With UTF-8, Stereo Tool sends $ and some others with a
+		// wrong code. Stereo Tool 11.05 ignores this field when RadioText is in the same request.
+		radioTextErr = i.updateField("544", "Input character encoding", "2")
+		if radioTextErr == nil {
+			radioTextErr = i.updateField("9985", "FM RDS Radio Text", formatters.EncodeRDS(rdsTextEscaper.Replace(metadata)))
+		}
 	})
 	wg.Wait()
 	return errors.Join(songErr, radioTextErr)
