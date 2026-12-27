@@ -2,7 +2,7 @@
 
 Version 3 changes dynamic expiration, output timing, dashboard data, and several Go APIs used by custom components. This guide assumes an upgrade from v2.6.5. For older installations, also read the intervening [release notes](https://github.com/oszuidwest/zwfm-metadata/releases).
 
-If you only run the binary with JSON configuration, the sections before [Go API changes](#go-api-changes) are sufficient. If you maintain custom Go code, complete that section too.
+If you only run the binary with JSON configuration, skip [Go API changes](#go-api-changes), but do follow [Test the upgrade](#test-the-upgrade). If you maintain custom Go code, complete every section.
 
 ## Dynamic expiration
 
@@ -11,37 +11,19 @@ Remove `roundUpMinutes` from dynamic inputs:
 ```json
 {
   "expiration": {
-    "type": "dynamic"
+    "type": "dynamic",
+    "minutes": 5
   }
 }
 ```
 
-In v2, a missing or enabled `roundUpMinutes` rounded a track's duration up to the next full minute. In v3, a track expires at its reported duration. Inputs that already set `roundUpMinutes` to `false` keep the same behavior.
+In v2, a missing or enabled `roundUpMinutes` rounded a track's duration up to the next full minute. In v3, a track expires at its reported duration, rounded to whole seconds, as v2 did with `roundUpMinutes` set to `false`.
 
-The old setting must be removed. V3 rejects unknown component settings during startup, so leaving `roundUpMinutes` in the JSON file prevents the dynamic input from being created. `expiration.minutes` still provides a fallback when the duration is missing, zero, or invalid. With no positive fallback, the update expires immediately.
+When the duration is missing, invalid or rounds to zero, v3 uses `expiration.minutes`. If that is missing or zero, the update expires immediately. In v2 a duration of zero always expired immediately, so items that are sent with duration `0`, such as jingles, can now stay visible for `expiration.minutes`.
 
 ## Output delays
 
-`delay` still applies to every update. The new `fallbackDelay` is added when an output moves to an input lower in its priority list:
-
-```json
-{
-  "type": "stereotool",
-  "name": "rds",
-  "inputs": ["radio-live", "default-text"],
-  "formatters": ["rds"],
-  "settings": {
-    "delay": 0,
-    "fallbackDelay": 20,
-    "hostname": "localhost",
-    "port": 8080
-  }
-}
-```
-
-If this output is showing `radio-live` when that input expires, `default-text` is sent after 20 seconds. A new `radio-live` update during that wait cancels the fallback. If `default-text` changes while it is waiting, the full timer starts again. The first update after startup and moves to a higher-priority input use only `delay`.
-
-`fallbackDelay` defaults to `0`. Both delay values are whole seconds and cannot be negative. Outputs with little or no normal delay generally need 15 to 30 seconds to hide short gaps. Outputs that already have about 10 seconds of delay often need no extra fallback delay.
+`delay` still applies to every update. The new `fallbackDelay` (default `0`) is added when an output moves to an input lower in its priority list, see [Delays and fallback](README.md#delays-and-fallback). The first update after startup and moves to a higher-priority input use only `delay`.
 
 ## Configuration validation
 
@@ -49,6 +31,8 @@ V3 centralizes more validation at startup and rejects invalid or ambiguous setti
 
 - unknown component setting keys, including the removed `roundUpMinutes` setting;
 - unknown dynamic `expiration.type` values;
+- an `expiration.minutes` that is negative or too large;
+- a URL without a host;
 - an output `delay` or `fallbackDelay` below zero;
 - missing, duplicate, or unknown inputs on an output;
 - unknown HTTP `responseType` values; and
@@ -56,7 +40,7 @@ V3 centralizes more validation at startup and rejects invalid or ambiguous setti
 
 An HTTP endpoint that used `"responseType": "custom"` with a payload mapping must use `"responseType": "json"` in v3. The payload mapping itself is unchanged.
 
-The existing validation for URL schemes, polling intervals, HTTP methods, and URL templates still applies.
+Polled URLs, `-healthcheck` and updates to Icecast and Stereo Tool no longer follow redirects, so configure the final address. A polled URL and `-healthcheck` now need a 2xx answer, and a polled answer can be at most 1 MiB.
 
 These checks do not replace validation of every external service or application-specific value. Start the new binary with the production configuration before switching traffic.
 
@@ -74,6 +58,7 @@ The dashboard WebSocket payload no longer includes the redundant top-level `acti
 
 - Count outputs with a non-empty `currentInput` to replace `activeFlows`.
 - Test `status == "available"` to replace an input's `available` property.
+- Expect `null` instead of an empty list in `filters` for an input without filters.
 
 A client that received nothing for 10 seconds now gets `{"type":"heartbeat"}`. Custom clients should ignore that message, or use it to detect a dead connection.
 
@@ -83,61 +68,15 @@ Each output now includes `fallbackDelay` next to `delay`. In Go, `core.OutputSta
 
 ### Raw configuration settings
 
-`config.InputConfig.Settings` and `config.OutputConfig.Settings` changed from `map[string]any` to `json.RawMessage`. JSON configuration files do not need a change, but Go code that constructs config values directly does:
+`config.InputConfig.Settings` and `config.OutputConfig.Settings` changed from `map[string]any` to `json.RawMessage`. JSON configuration files do not need a change, but Go code that constructs config values directly does.
 
-```go
-cfg := config.OutputConfig{
-    Type:   "file",
-    Name:   "archive",
-    Inputs: []string{"radio-live"},
-    Settings: json.RawMessage(`{"filename": "/tmp/metadata.txt"}`),
-}
-```
-
-`utils.ParseJSONSettings` now decodes that raw JSON directly and returns a value. Remove the old pointer dereference:
-
-```go
-// v2
-settings, err := utils.ParseJSONSettings[config.FileOutputConfig](cfg.Settings)
-output := outputs.NewFileOutput(cfg.Name, *settings)
-
-// v3
-settings, err := utils.ParseJSONSettings[config.FileOutputConfig](cfg.Settings)
-output := outputs.NewFileOutput(cfg.Name, settings)
-```
+`utils.ParseJSONSettings` now decodes that raw JSON directly and returns a value instead of a pointer.
 
 An absent or empty `Settings` value now decodes to the zero value of the target type. Unknown keys are rejected instead of silently ignored, so `delay` and `fallbackDelay` must not be in the JSON passed to `ParseJSONSettings` for an output config. Supply timing via `core.OutputSpec.Timing` instead (see below).
 
 ### Router registration
 
-`AddInput` and `AddOutput` now receive complete, immutable specs. Register every input before any output that refers to it:
-
-```go
-router := core.NewMetadataRouter()
-
-if err := router.AddInput(input, core.InputSpec{
-    Type:        "custom",
-    Prefix:      "Now playing: ",
-    Suffix:      " on ZuidWest FM",
-    Filters:     inputFilters,
-    FilterNames: []string{"pattern"},
-}); err != nil {
-    return err
-}
-
-if err := router.AddOutput(output, core.OutputSpec{
-    Type:           "custom",
-    Inputs:         []string{input.GetName()},
-    Formatters:     outputFormatters,
-    FormatterNames: []string{"rds"},
-    Timing: core.OutputTiming{
-        Delay:         2,
-        FallbackDelay: 20,
-    },
-}); err != nil {
-    return err
-}
-```
+`AddInput` and `AddOutput` now receive complete, immutable specs, see `setupInput` and `setupOutput` in [`main.go`](main.go). Register every input before any output that refers to it.
 
 The following v2 configuration methods no longer exist; move their values into the corresponding spec:
 
@@ -156,21 +95,9 @@ The following v2 configuration methods no longer exist; move their values into t
 
 The old router getters for those separate maps were also removed. Use `GetInputStatus` or `GetOutputStatus` when you need a complete status snapshot. The exported `InputPrefixSuffix`, `ScheduledUpdate`, and `Timeline` types were router implementation details and have also been removed.
 
-With a zero-value `OutputTiming`, both delays are zero. `AddOutput` rejects negative timing and requires at least one unique, registered input. Inputs and outputs cannot be added after `Start`.
-
 ### Custom outputs
 
-The v3 `core.Output` interface is:
-
-```go
-type Output interface {
-    Start(ctx context.Context) error
-    GetName() string
-    Send(st *StructuredText) error
-}
-```
-
-Change every custom `Send` method to return its delivery error. The router logs that error, treats the text at the destination as unknown, and sends the update again after 1 second. That wait doubles up to 30 seconds and ends when a send succeeds, a newer update arrives, or the input is no longer available. In that last case the output falls back after its usual delays, even if that is the text it showed before. An update can therefore arrive more than once.
+`Send` must now return its delivery error and `GetDelay` is gone from `core.Output`. See [Shared rules](EXTENDING.md#shared-rules) for how the router handles that error.
 
 `OutputBase` now stores only the name. Remove calls to `SetDelay`; remove custom uses of `GetDelay` where they are no longer needed. Shared timing belongs in `OutputSpec.Timing`, not in an output-specific config struct.
 
@@ -205,12 +132,7 @@ Handle these errors during startup. They report invalid expiration types, respon
 
 ### Payload and HTTP helpers
 
-`outputs.ConvertStructuredTextWithType` was removed. Set the type explicitly:
-
-```go
-metadata := outputs.ConvertStructuredText(st)
-metadata.Type = "custom"
-```
+`outputs.ConvertStructuredTextWithType` was removed. Call `outputs.ConvertStructuredText` and set `Type` on the result.
 
 `NewPayloadMapper(nil)` now returns a nil mapper and nil error. Calling `mapper.Apply(metadata)` is valid even when `mapper` is nil; it passes the metadata through unchanged. Invalid templates are returned as constructor errors instead of being logged and retained as raw strings.
 
@@ -218,7 +140,9 @@ metadata.Type = "custom"
 
 `outputs.TemplateFuncs` is no longer exported. Payload mapping supports `lower`, `upper`, and `trim`; custom templates should define their own `template.FuncMap`.
 
-`utils.Do` was removed. Use `utils.DoOK` when only a successful response matters; it closes the body and returns non-2xx responses as errors. Use `utils.Get` when the caller needs to inspect a GET response, and close its body.
+`utils.Do` was removed. Use `utils.DoOK` when only a successful response matters; it closes the body and returns non-2xx responses as errors. Use `utils.Get` when the caller needs to inspect a GET response, and close its body. `utils.Get` no longer follows redirects.
+
+`WebSocketHub.SetOnDisconnect` was removed in v3.2.2.
 
 ### Shared metadata
 
@@ -237,4 +161,4 @@ Keep a copy of the v2 configuration and binary until v3 has run successfully. Th
 3. Confirm the dashboard shows the expected inputs, outputs, delays, and current input selection.
 4. Check that a normal update arrives after `delay` and a fallback after `delay + fallbackDelay`. The expiration check runs once per second, so a fallback can be almost one second later.
 5. While a fallback is waiting, send another update from the current input and confirm that the fallback is cancelled.
-6. For Stereo Tool, send `BLØF / Test & More + 100%?` and inspect both Current RadioText and the stored Song value.
+6. For Stereo Tool, send `BLØF / Rock & Roll + 100%?` and inspect Current RadioText and the stored Song value. The generic plugin build has no Song field. Current RadioText shows raw RDS bytes, so `Ø` appears there as `�` while the signal is correct.

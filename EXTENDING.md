@@ -11,13 +11,13 @@ The router processes metadata in this order:
 1. An input publishes `core.Metadata` through `core.InputBase`.
 2. The router adds the input prefix and suffix and applies its filters.
 3. For each output, the router selects the highest-priority available input.
-4. The router applies the output's formatter chain.
-5. After the configured delay, the router calls `Output.Send`.
+4. After the configured delay, the router applies the output's formatters. It skips `Output.Send` when both artist and title are empty, or when the last send succeeded with the same text. It can also run the formatters earlier, to check whether any text is left.
 
-The router also handles expiration, fallback delays, and output deduplication. All inputs, outputs, filters, and formatters must be registered before `MetadataRouter.Start` is called.
+The router also handles expiration and fallback delays. All inputs, outputs, filters, and formatters must be registered before `MetadataRouter.Start` is called. Calling `AddInput` or `AddOutput` after it panics.
 
 ## Shared rules
 
+- Filters and formatters must not depend on earlier calls. They can run more than once for one update, and for several outputs at the same time.
 - Embed `*core.InputBase` in inputs and `*core.OutputBase` in outputs.
 - Embed `core.PassiveComponent` when a component has no background work.
 - Treat metadata as immutable after calling `InputBase.SetMetadata`. `GetMetadata`, subscribers, and `StructuredText.Original` share pointers.
@@ -25,7 +25,6 @@ The router also handles expiration, fallback delays, and output deduplication. A
 - Return delivery errors from `Output.Send`. The router logs the error, treats the text at the destination as unknown, and sends the update again after 1 second. That wait doubles up to 30 seconds and ends when a send succeeds, a newer update arrives, or the input is no longer available. In that last case the output falls back after its usual delays, even if that is the text it showed before. An update can therefore arrive more than once.
 - Use `log/slog` and include the component name as an `input` or `output` field.
 - Use `utils.DoOK` for requests where only success matters. It sets the standard User-Agent, applies the shared timeout, closes the response body, and returns non-2xx responses as errors.
-- Run `go test ./...`, `go vet ./...`, and `go build` before committing.
 
 ## Add an input
 
@@ -76,11 +75,11 @@ func (i *ManualInput) Update(title, artist string) {
 }
 ```
 
-Wire `Update` to the system that supplies the metadata. Implementing an HTTP handler is separate from implementing an input; the built-in dynamic input is a useful example.
+Wire `Update` to the system that supplies the metadata. Implementing an HTTP handler is separate from implementing an input; the built-in dynamic input in [`inputs/dynamic.go`](inputs/dynamic.go) is a useful example.
 
 For an active input, do not embed `PassiveComponent`. Implement `Start`, stop when `ctx.Done()` is closed, and release tickers, clients, and other resources before returning. Pass the supplied context into operations that support cancellation. See [`inputs/url.go`](inputs/url.go) for a polling input.
 
-`SetMetadata(nil)` clears an input. A non-nil value is considered available only when it has a title and has not expired. `SetMetadata` notifies subscribers when the title, artist, song ID, or duration changes; changing timestamps alone does not publish an update.
+`SetMetadata(nil)` clears an input. A non-nil value is considered available only when it has a title and has not expired. `SetMetadata` notifies subscribers when the title, artist, song ID, or duration changes; changing timestamps alone publishes an update only when it makes expired metadata available again.
 
 ### 2. Add configuration when needed
 
@@ -115,19 +114,7 @@ case "manual":
 
 ### 3. Test the input
 
-Test metadata publication and any parsing, validation, expiration, or polling behavior. A minimal test for the passive example is:
-
-```go
-func TestManualInputUpdate(t *testing.T) {
-    input := NewManualInput("manual")
-    input.Update("Song", "Artist")
-
-    metadata := input.GetMetadata()
-    if metadata == nil || metadata.Title != "Song" || metadata.Artist != "Artist" {
-        t.Fatalf("GetMetadata() = %#v", metadata)
-    }
-}
-```
+Test metadata publication and any parsing, validation, expiration, or polling behavior. See [`inputs/dynamic_test.go`](inputs/dynamic_test.go) and [`inputs/url_test.go`](inputs/url_test.go).
 
 ## Add an output
 
@@ -141,7 +128,7 @@ type Output interface {
 }
 ```
 
-`OutputBase` supplies `GetName`; `PassiveComponent` supplies `Start` for outputs without background work. The router serializes `Send` calls for each output. HTTP handlers and other goroutines may still run concurrently with `Send`, so protect any state they share.
+`OutputBase` supplies `GetName`; `PassiveComponent` supplies `Start` for outputs without background work. The router serializes `Send` calls for each output. HTTP handlers and other goroutines may still run concurrently with `Send`, so protect any state they share. See [`outputs/file.go`](outputs/file.go) for a small output.
 
 ### 1. Add the output settings
 
@@ -167,7 +154,6 @@ import (
     "fmt"
     "net/http"
     "strings"
-    "time"
 
     "zwfm-metadata/config"
     "zwfm-metadata/core"
@@ -194,15 +180,7 @@ func NewWebhookOutput(name string, settings config.WebhookOutputConfig) (*Webhoo
 
 // Send delivers one formatted metadata update.
 func (o *WebhookOutput) Send(st *core.StructuredText) error {
-    ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-    defer cancel()
-
-    req, err := http.NewRequestWithContext(
-        ctx,
-        http.MethodPost,
-        o.url,
-        strings.NewReader(st.String()),
-    )
+    req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, o.url, strings.NewReader(st.String()))
     if err != nil {
         return fmt.Errorf("create webhook request: %w", err)
     }
@@ -236,7 +214,7 @@ The configuration can then use the output:
 {
   "type": "webhook",
   "name": "website",
-  "inputs": ["radio-live", "fallback"],
+  "inputs": ["radio-live", "default-text"],
   "formatters": ["ucwords"],
   "settings": {
     "delay": 2,
@@ -260,7 +238,7 @@ The web server calls `RegisterRoutes` during startup. Keep configurable patterns
 
 ### Optional universal payload and mapping
 
-Outputs that send structured payloads can start with `outputs.ConvertStructuredText`. It preserves the formatted text, individual fields, original metadata, and input identity:
+Outputs that send structured payloads can start with `outputs.ConvertStructuredText`. It holds the formatted text, the artist and title after formatting, the song ID, duration, and timestamps of the original metadata, and the name and type of the input:
 
 ```go
 metadata := ConvertStructuredText(st)
@@ -284,7 +262,7 @@ Use `httptest.Server` for HTTP delivery and assert the method, headers, body, an
 
 ## Add a formatter
 
-Formatters modify `StructuredText` in place. They may change its text fields but must not mutate `st.Original`.
+Formatters modify `StructuredText` in place. They may change its text fields but must not mutate `st.Original`. See [`formatters/rds.go`](formatters/rds.go) for truncation per field.
 
 Add `formatters/collapse_space.go`:
 
@@ -376,60 +354,8 @@ case "title-length":
 
 Test every action the filter can return. When multiple filters clear fields, their effects are cumulative.
 
-## Build a router directly
-
-Most extensions only need a constructor switch entry because `setupInput` and `setupOutput` build the specs. Code that constructs a router directly must register inputs before outputs and supply complete specs:
-
-```go
-router := core.NewMetadataRouter()
-
-if err := router.AddInput(input, core.InputSpec{
-    Type:   "manual",
-    Prefix: "Now playing: ",
-}); err != nil {
-    return err
-}
-
-if err := router.AddOutput(output, core.OutputSpec{
-    Type:           "webhook",
-    Inputs:         []string{input.GetName()},
-    Formatters:     []core.Formatter{&formatters.UcwordsFormatter{}},
-    FormatterNames: []string{"ucwords"},
-    Timing: core.OutputTiming{
-        Delay:         2,
-        FallbackDelay: 20,
-    },
-}); err != nil {
-    return err
-}
-```
-
-`AddOutput` rejects missing, duplicate, or unknown inputs and negative delays. The router copies its specs, so later slice changes do not reconfigure it. Calling `AddInput` or `AddOutput` after `Start` panics.
-
-## Reference implementations
-
-Prefer a nearby production implementation over inventing a new pattern:
-
-| Need | Implementation |
-| --- | --- |
-| Passive input and expiration | [`inputs/dynamic.go`](inputs/dynamic.go) |
-| Polling input and response parsing | [`inputs/url.go`](inputs/url.go) |
-| Simple file output | [`outputs/file.go`](outputs/file.go) |
-| Outbound HTTP output | [`outputs/url.go`](outputs/url.go) |
-| HTTP routes and atomic state | [`outputs/http.go`](outputs/http.go) |
-| WebSocket output | [`outputs/websocket.go`](outputs/websocket.go) |
-| Field-aware truncation | [`formatters/rds.go`](formatters/rds.go) |
-| Configurable filters | [`filters/registry.go`](filters/registry.go) |
-
 ## Verification
 
-Run the repository checks after adding an extension:
+Run the Go checks listed under [Development](README.md#development) before committing.
 
-```bash
-go test ./...
-go vet ./...
-go build
-golangci-lint run --timeout=5m
-```
-
-For a manual smoke test, copy `config-example.json`, add the component, start the binary with `./zwfm-metadata -config test-config.json`, and inspect the dashboard at <http://localhost:9000>.
+For a manual smoke test, run `go build`, copy `config-example.json` to `test-config.json`, add the component, start the binary with `./zwfm-metadata -config test-config.json`, and inspect the dashboard at <http://localhost:9000>.
