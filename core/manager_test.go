@@ -5,6 +5,7 @@ import (
 	"errors"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -290,6 +291,45 @@ func TestBlockedOutputCoalescesBurstWithBoundedGoroutines(t *testing.T) {
 	})
 }
 
+// The channel of an input holds ten updates and drops the ones after that.
+func TestBurstEndsOnNewestUpdate(t *testing.T) {
+	for _, burst := range []string{"Song", "JINGLE"} {
+		t.Run(burst, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				router := NewMetadataRouter()
+				input, output := newMockInput("input"), newMockOutput("output")
+				addInput(t, router, input, InputSpec{Filters: rejectJingles()})
+				startRouter(t, router, output, OutputTiming{Delay: delaySeconds}, input)
+				synctest.Wait()
+
+				router.mu.Lock() // the router is too busy to handle the updates
+				for i := range 20 {
+					input.SetMetadata(testMetadata("", burst+strconv.Itoa(i)))
+				}
+				input.SetMetadata(testMetadata("", "Newest"))
+				router.mu.Unlock()
+
+				expectSent(t, output, "Newest")
+			})
+		})
+	}
+}
+
+// An empty name is accepted, but also stands for no available input.
+func TestUnnamedInputThatGoesBlankSendsNothing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		router := NewMetadataRouter()
+		input, output := newMockInput(""), newMockOutput("output")
+		addInput(t, router, input, InputSpec{})
+		startRouter(t, router, output, OutputTiming{}, input)
+
+		input.SetMetadata(testMetadata("", "Song"))
+		expectSent(t, output, "Song")
+		input.SetMetadata(testMetadata("", ""))
+		expectNoSend(t, output, time.Minute)
+	})
+}
+
 func TestSupersededFiredTimerDoesNotSend(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		router := NewMetadataRouter()
@@ -474,7 +514,6 @@ func TestRetryEndsWithTheAvailabilityOfItsInput(t *testing.T) {
 		ends   time.Duration    // when that makes the input unavailable
 	}{
 		{name: "goes blank", change: func() *Metadata { return testMetadata("", "") }},
-		{name: "rejected metadata expires first", change: func() *Metadata { return expiringIn("JINGLE", 10*time.Second) }, ends: 10 * time.Second},
 		{name: "refresh adds an expiry", change: func() *Metadata { return expiringIn("Refused", time.Minute) }, ends: time.Minute},
 	}
 
@@ -491,8 +530,10 @@ func TestRetryEndsWithTheAvailabilityOfItsInput(t *testing.T) {
 				primary.SetMetadata(testMetadata("", "Refused"))
 				synctest.Sleep(time.Minute)
 				primary.SetMetadata(tt.change())
+				synctest.Sleep(time.Second)
+				primary.SetMetadata(testMetadata("", "JINGLE")) // skipped, so it changes nothing
 
-				expectNoSend(t, output, tt.ends+(delaySeconds+fallbackSeconds)*time.Second-time.Millisecond)
+				expectNoSend(t, output, tt.ends+(delaySeconds+fallbackSeconds-1)*time.Second-time.Millisecond)
 				expectSent(t, output, "Station Name")
 			})
 		})
@@ -513,29 +554,6 @@ func TestRejectedMetadataKeepsRetry(t *testing.T) {
 	})
 }
 
-// Without a failure, the song stays on the output while rejected metadata keeps its input
-// available, also past its own expiry. An outage must not leave an older text there.
-func TestRetryOutlivesExpiryOfItsSongDuringRejectedMetadata(t *testing.T) {
-	for _, outage := range []time.Duration{0, 90 * time.Second} {
-		t.Run(outage.String(), func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				input, output := setupTestRouter(t, 0, rejectJingles())
-				input.SetMetadata(testMetadata("", "Previous Song"))
-				expectSent(t, output, "Previous Song")
-
-				failFor(output, outage)
-				input.SetMetadata(expiringIn("Song", time.Minute))
-				synctest.Sleep(50 * time.Second)
-				input.SetMetadata(expiringIn("JINGLE", 5*time.Minute))
-
-				if st, ok := output.waitForSend(time.Minute); !ok || st.Title != "Song" {
-					t.Fatalf("expected the song while the jingle is available, got %q", st.String())
-				}
-			})
-		})
-	}
-}
-
 // A refresh with a new expiry sends nothing by itself, but a waiting retry must not deliver the
 // old expiry. The rejected metadata does not undo the refresh.
 func TestRetrySendsRefreshedMetadata(t *testing.T) {
@@ -543,10 +561,10 @@ func TestRetrySendsRefreshedMetadata(t *testing.T) {
 		input, output := setupTestRouter(t, 0, rejectJingles())
 		failFor(output, 2500*time.Millisecond) // sends at 0 and 1 seconds fail, the next one is at 3
 		input.SetMetadata(expiringIn("Song", time.Minute))
-		synctest.Sleep(500 * time.Millisecond)
+		synctest.Sleep(1500 * time.Millisecond)
 		refreshed := expiringIn("Song", time.Hour)
 		input.SetMetadata(refreshed)
-		synctest.Sleep(1500 * time.Millisecond)
+		synctest.Sleep(time.Second)
 		input.SetMetadata(testMetadata("", "JINGLE"))
 
 		if st, ok := output.waitForSend(time.Minute); !ok || st.Original != refreshed {
@@ -688,33 +706,6 @@ func TestRepublishedTextIsNotReplacedByRetry(t *testing.T) {
 	}
 }
 
-// Rejected metadata hides the change of the fallback until it expires, during the failing send
-// of the old text. The expiration checker then queues the new text.
-func TestHiddenChangeOfFallbackIsNotReplacedByRetry(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		router, primary, fallback := newFallbackRouter(
-			t, rejectJingles(), expiringMetadata("Song"), testMetadata("", "Old Station Name"))
-		output := newMockOutput("output")
-		output.beforeSend = func(st *StructuredText) error {
-			if st.Title == "Old Station Name" {
-				time.Sleep(4 * time.Second)
-				return errors.New("destination unavailable")
-			}
-			return nil
-		}
-		startRouter(t, router, output, OutputTiming{Delay: delaySeconds}, primary, fallback)
-		expectSent(t, output, "Song")
-
-		synctest.Sleep(trackLength - 2*time.Second) // the old text waits for its delay
-		primary.SetMetadata(expiringIn("JINGLE", 4*time.Second))
-		synctest.Wait()
-		fallback.SetMetadata(testMetadata("", "New Station Name"))
-
-		expectNoSend(t, output, (4+delaySeconds)*time.Second)
-		expectSent(t, output, "New Station Name")
-	})
-}
-
 // The retry ended with its input. When that input returns, its text is still missing, also
 // while a higher input holds rejected metadata.
 func TestReturningInputIsSentAfterItsRetryEnded(t *testing.T) {
@@ -749,42 +740,60 @@ func TestReturningInputIsSentAfterItsRetryEnded(t *testing.T) {
 	}
 }
 
-// Without a failed send, a higher input with rejected metadata hides the changes of a lower one.
-func TestRejectedMetadataHidesLowerInputWithoutFailure(t *testing.T) {
+// A skipped item counts as never sent: the song keeps its own expiry.
+func TestSkippedItemLeavesExpiryOfSong(t *testing.T) {
+	for _, jingle := range []time.Duration{5 * time.Second, time.Hour} {
+		t.Run(jingle.String(), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				router, primary, fallback := newFallbackRouter(
+					t, rejectJingles(), expiringMetadata("Song"), testMetadata("", "Station Name"))
+				output := newMockOutput("output")
+				startRouter(t, router, output, OutputTiming{FallbackDelay: fallbackSeconds}, primary, fallback)
+				expectSent(t, output, "Song")
+
+				synctest.Sleep(time.Minute)
+				primary.SetMetadata(expiringIn("JINGLE", jingle))
+
+				expectNoSend(t, output, trackLength-time.Minute+fallbackSeconds*time.Second-time.Millisecond)
+				expectSent(t, output, "Station Name")
+			})
+		})
+	}
+}
+
+// Only the expiration check can see that refresh, also while a higher input is available.
+func TestSkippedItemLeavesRefreshedExpiry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		router, primary, last := newFallbackRouter(t, nil, expiringMetadata("Song"), testMetadata("", "Station Name"))
+		show := newMockInput("show")
+		show.SetMetadata(testMetadata("", "Show"))
+		addInput(t, router, show, InputSpec{Filters: rejectJingles()})
+		output := newMockOutput("output")
+		startRouter(t, router, output, OutputTiming{}, primary, show, last)
+		expectSent(t, output, "Song")
+
+		show.SetMetadata(expiringIn("Show", time.Minute))
+		synctest.Sleep(2 * time.Second)
+		show.SetMetadata(testMetadata("", "JINGLE"))
+
+		synctest.Sleep(trackLength - 2*time.Second)
+		expectSent(t, output, "Station Name")
+	})
+}
+
+func TestSkippedItemDoesNotHideLowerInput(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		router, primary, fallback := newFallbackRouter(
 			t, rejectJingles(), expiringMetadata("Song"), testMetadata("", "Station Name"))
 		output := newMockOutput("output")
-		startRouter(t, router, output, OutputTiming{FallbackDelay: fallbackSeconds}, primary, fallback)
+		startRouter(t, router, output, OutputTiming{}, primary, fallback)
 		expectSent(t, output, "Song")
+		synctest.Sleep(trackLength)
+		expectSent(t, output, "Station Name")
 
-		synctest.Sleep(trackLength + 5*time.Second)
 		primary.SetMetadata(testMetadata("", "JINGLE"))
 		fallback.SetMetadata(testMetadata("", "New Station Name"))
-
-		expectNoSend(t, output, (fallbackSeconds-5)*time.Second-time.Millisecond)
-		expectSent(t, output, "Station Name")
-		synctest.Sleep(time.Second) // a change during the send itself would count
-
-		fallback.SetMetadata(testMetadata("", "Latest Station Name"))
-		expectNoSend(t, output, time.Minute)
-	})
-}
-
-// An empty name is accepted, but is also how the router notes that nothing failed.
-func TestUnnamedLowerInputStaysHiddenWithoutFailure(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		router := NewMetadataRouter()
-		primary, unnamed := newMockInput("primary"), newMockInput("")
-		primary.SetMetadata(testMetadata("", "Song"))
-		addInput(t, router, primary, InputSpec{})
-		addInput(t, router, unnamed, InputSpec{})
-		output := newMockOutput("output")
-		startRouter(t, router, output, OutputTiming{}, primary, unnamed)
-		expectSent(t, output, "Song")
-
-		unnamed.SetMetadata(testMetadata("", "Lower text"))
-		expectNoSend(t, output, time.Minute)
+		expectSent(t, output, "New Station Name")
 	})
 }
 
@@ -883,7 +892,7 @@ func TestLateNotificationOfRefreshedInputIsScheduled(t *testing.T) {
 		primary *Metadata
 	}{
 		{name: "highest input"},
-		{name: "correction below rejected metadata", primary: testMetadata("", "JINGLE")},
+		{name: "below a skipped item", primary: testMetadata("", "JINGLE")},
 	}
 
 	for _, tt := range tests {
@@ -893,7 +902,6 @@ func TestLateNotificationOfRefreshedInputIsScheduled(t *testing.T) {
 				t.Fatal(err)
 			}
 			entry := router.outputs["output"]
-			entry.unsettled = "fallback"
 
 			router.scheduleInputChangeUpdates("fallback", expiringIn("Song", -time.Second))
 			if entry.pending == nil {
@@ -1042,9 +1050,13 @@ func TestChangeWhileFormatting(t *testing.T) {
 					sent = append(sent, st.Title)
 					return nil
 				}
+				songs := 0
 				slow := formatterFunc(func(st *StructuredText) {
 					if st.Title == "Song" {
-						time.Sleep(time.Second)
+						songs++
+						if songs == 2 { // the first time, the router only checks what is left of it
+							time.Sleep(time.Second)
+						}
 					}
 				})
 				if err := router.AddOutput(output, OutputSpec{
@@ -1080,62 +1092,33 @@ func (f emptyingFormatter) Format(st *StructuredText) {
 	}
 }
 
-// The input-stage check runs no formatters, so text can still turn empty in executeUpdate.
-// The previous text must stay on air instead of being replaced with nothing.
-func TestFormatterEmptiedUpdateKeepsPreviousText(t *testing.T) {
-	tests := []struct{ name, lastSent, currentInput string }{
-		{name: "before the first send"},
-		{name: "after a delivery", lastSent: "Artist - Song", currentInput: "previous"},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			router := NewMetadataRouter()
-			output := newMockOutput("output")
-			entry := &outputEntry{output: output, spec: OutputSpec{Formatters: []Formatter{emptyingFormatter{"\U0001F3B5"}}}}
-			entry.lastSent, entry.currentInput = tt.lastSent, tt.currentInput
-
-			update := &outputUpdate{inputName: "input", metadata: testMetadata("", "\U0001F3B5"), reason: "test"}
-			entry.pending = update
-			router.executeUpdate(output.GetName(), entry, update)
-			if len(output.sendChan) != 0 || entry.lastSent != tt.lastSent || entry.currentInput != tt.currentInput {
-				t.Fatalf("empty text changed the output: sends=%d lastSent=%q currentInput=%q",
-					len(output.sendChan), entry.lastSent, entry.currentInput)
-			}
-		})
-	}
-}
-
-// The emptied update replaces a waiting retry but sends nothing, so the text of the retry is
-// still missing when the emptied update expires.
-func TestFormatterEmptiedUpdateReplacingRetryIsFollowedByFallback(t *testing.T) {
+// The formatters can leave nothing of a title on one output, while another one shows it.
+func TestEmptiedUpdateKeepsPendingUpdate(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		router, primary, _ := newFallbackRouter(
-			t, nil, testMetadata("", "Song"), testMetadata("", "Station Name"))
-		output := newMockOutput("output")
-		failFor(output, time.Minute)
-		if err := router.AddOutput(output, OutputSpec{
-			Inputs:     []string{"primary", "fallback"},
+		router := NewMetadataRouter()
+		input := newMockInput("input")
+		addInput(t, router, input, InputSpec{})
+		emptied, plain := newMockOutput("emptied"), newMockOutput("plain")
+		if err := router.AddOutput(emptied, OutputSpec{
+			Inputs:     []string{"input"},
 			Formatters: []Formatter{emptyingFormatter{"\U0001F3B5"}},
-			Timing:     OutputTiming{Delay: delaySeconds, FallbackDelay: fallbackSeconds},
+			Timing:     OutputTiming{Delay: delaySeconds},
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if err := router.Start(t.Context()); err != nil {
-			t.Fatal(err)
-		}
+		startRouter(t, router, plain, OutputTiming{Delay: delaySeconds}, input)
 
-		synctest.Sleep(10 * time.Second)
-		primary.SetMetadata(testMetadata("", "")) // the retries now belong to the fallback
-		synctest.Sleep(45 * time.Second)
-		primary.SetMetadata(expiringMetadata("\U0001F3B5"))
+		input.SetMetadata(testMetadata("", "Song"))
+		synctest.Sleep(time.Second)
+		input.SetMetadata(testMetadata("", "\U0001F3B5"))
 
-		expectNoSend(t, output, trackLength+(delaySeconds+fallbackSeconds)*time.Second-time.Millisecond)
-		expectSent(t, output, "Station Name")
+		expectSent(t, emptied, "Song")
+		expectSent(t, plain, "\U0001F3B5")
+		expectNoSend(t, emptied, time.Minute)
 	})
 }
 
-func TestWouldFiltersReject(t *testing.T) {
+func TestFiltersReject(t *testing.T) {
 	tests := []struct {
 		name           string
 		filters        []Filter
@@ -1173,15 +1156,14 @@ func TestWouldFiltersReject(t *testing.T) {
 			router := NewMetadataRouter()
 			addInput(t, router, newMockInput("test-input"), InputSpec{Filters: tt.filters})
 
-			result := router.wouldFiltersReject("test-input", tt.metadata)
+			result := !router.transformMetadataForOutput(&outputEntry{}, tt.metadata, "test-input").HasContent()
 			if result != tt.expectedReject {
-				t.Errorf("wouldFiltersReject() = %v, expected %v", result, tt.expectedReject)
+				t.Errorf("rejected = %v, expected %v", result, tt.expectedReject)
 			}
 		})
 	}
 }
 
-// The pre-check and the executed update must give filters the same context.
 func TestFiltersSeeInputContext(t *testing.T) {
 	router := NewMetadataRouter()
 
@@ -1204,15 +1186,9 @@ func TestFiltersSeeInputContext(t *testing.T) {
 		InputType: "dynamic",
 	}
 
-	router.wouldFiltersReject("test-input", metadata)
-	if captureFilter.captured == nil || *captureFilter.captured != want {
-		t.Errorf("pre-check filter saw %+v, want %+v", captureFilter.captured, want)
-	}
-
-	captureFilter.captured = nil
 	router.transformMetadataForOutput(&outputEntry{}, metadata, "test-input")
 	if captureFilter.captured == nil || *captureFilter.captured != want {
-		t.Errorf("update filter saw %+v, want %+v", captureFilter.captured, want)
+		t.Errorf("filter saw %+v, want %+v", captureFilter.captured, want)
 	}
 }
 

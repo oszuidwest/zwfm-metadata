@@ -309,7 +309,7 @@ Duration formats supported: `"272"` (seconds), `"3:45"` (MM:SS), `"1:30:00"` (HH
 - When `action: "clear"` results in both artist and title being empty, no update is sent (outputs keep previous content). This is because empty metadata is not valid.
 
 **Fallback Behavior:**
-When a filter causes an update to be skipped, the outputs continue displaying their previous content. The system does not automatically fall back to lower-priority inputs-the skip simply prevents the current update from being processed.
+A skipped update changes nothing. The outputs keep their previous content until that expires, and then use the next available input, also when the skipped item is still playing. The same happens on an output whose formatters leave nothing of a title, such as `rds` with a title that is only an emoji.
 
 #### Examples
 
