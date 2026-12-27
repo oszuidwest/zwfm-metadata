@@ -10,6 +10,8 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"zwfm-metadata/config"
 	"zwfm-metadata/core"
@@ -19,8 +21,10 @@ import (
 // IcecastOutput sends metadata updates to Icecast streaming servers.
 type IcecastOutput struct {
 	*core.OutputBase
-	core.PassiveComponent
 	settings config.IcecastOutputConfig
+
+	mu      sync.Mutex // held during a request, so a resend cannot overtake a new title
+	current string     // empty before the first Send and after a failed one
 }
 
 // NewIcecastOutput creates an IcecastOutput with the given name and settings.
@@ -30,9 +34,44 @@ func NewIcecastOutput(name string, settings config.IcecastOutputConfig) *Icecast
 	return &IcecastOutput{OutputBase: core.NewOutputBase(name), settings: settings}
 }
 
+// Start sends the current title again every minute, until ctx is canceled. Icecast forgets
+// it when the server restarts or the source reconnects, and does not report that.
+func (i *IcecastOutput) Start(ctx context.Context) error {
+	ticker := time.NewTicker(time.Minute)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-ticker.C:
+			i.resend()
+		}
+	}
+}
+
+func (i *IcecastOutput) resend() {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+
+	if i.current == "" {
+		return
+	}
+	if err := i.sendToIcecast(i.current); err != nil {
+		slog.Warn("Failed to send the current title to Icecast again", "output", i.GetName(), "error", err)
+	}
+}
+
 // Send updates the Icecast server with new metadata.
 func (i *IcecastOutput) Send(st *core.StructuredText) error {
-	return i.sendToIcecast(st.String())
+	i.mu.Lock()
+	defer i.mu.Unlock()
+
+	i.current = st.String()
+	if err := i.sendToIcecast(i.current); err != nil {
+		i.current = "" // only the router knows whether a failed title may still be sent
+		return err
+	}
+	return nil
 }
 
 func (i *IcecastOutput) sendToIcecast(metadata string) error {

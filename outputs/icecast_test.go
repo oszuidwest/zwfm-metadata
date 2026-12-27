@@ -6,9 +6,13 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"zwfm-metadata/config"
+	"zwfm-metadata/core"
 )
 
 func TestIcecastOutputChecksResponseMessage(t *testing.T) {
@@ -58,6 +62,52 @@ func TestIcecastOutputDoesNotFollowRedirects(t *testing.T) {
 	if err := newTestIcecastOutput(server, false).sendToIcecast("Artist - Title"); err == nil {
 		t.Fatal("sendToIcecast() error = nil, want status error")
 	}
+}
+
+func TestIcecastOutputSendsCurrentTitleAgain(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		songs := make(chan string, 10)
+		server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			song := r.URL.Query().Get("song")
+			songs <- song
+			if song == "Refused" {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			_, _ = w.Write([]byte("Metadata update successful"))
+		}))
+		transport := http.DefaultTransport
+		t.Cleanup(func() { http.DefaultTransport = transport })
+		http.DefaultTransport = server.Client().Transport
+
+		output := NewIcecastOutput("test", config.IcecastOutputConfig{Server: "icecast", Port: 8000})
+		go func() { _ = output.Start(t.Context()) }()
+		wantInNextMinute := func(want ...string) {
+			t.Helper()
+			synctest.Sleep(time.Minute)
+			var got []string
+			for len(songs) > 0 {
+				got = append(got, <-songs)
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("songs = %q, want %q", got, want)
+			}
+		}
+
+		wantInNextMinute() // nothing to send yet
+
+		if err := output.Send(&core.StructuredText{Title: "Song"}); err != nil {
+			t.Fatal(err)
+		}
+		wantInNextMinute("Song", "Song")
+		wantInNextMinute("Song")
+
+		// Neither the failed title nor the one before it is sent again.
+		if err := output.Send(&core.StructuredText{Title: "Refused"}); err == nil {
+			t.Fatal("Send() error = nil, want a status error")
+		}
+		wantInNextMinute("Refused")
+	})
 }
 
 func newTestIcecastOutput(server *httptest.Server, useTLS bool) *IcecastOutput {

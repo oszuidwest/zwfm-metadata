@@ -487,6 +487,8 @@ Updates streaming server metadata
 - `mountpoint` (required) - Stream mountpoint (e.g., "/stream")
 - `tls` (optional, default: false) - Connect over HTTPS, so the credentials are not sent in clear text. The Icecast port must be a TLS listener. Redirects are not followed, so an HTTP to HTTPS redirect makes every update fail: turn `tls` on and set `port` to the HTTPS port
 
+Icecast forgets the title when the server restarts or the source reconnects, so the output sends the current title again every minute. MP3 listeners then receive the same title once more. On an Ogg mount, Icecast starts a new logical stream for every title it receives, also when it is the same one.
+
 #### File Output
 
 Writes metadata to the filesystem.
