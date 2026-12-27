@@ -12,7 +12,7 @@ func TestPayloadMapperMapPayload(t *testing.T) {
 		want    map[string]any
 	}{
 		{
-			name: "objects in arrays expand templates",
+			name: "objects in arrays expand templates and a failed template is empty",
 			mapping: map[string]any{
 				"event": map[string]any{
 					"items": []any{
@@ -20,6 +20,7 @@ func TestPayloadMapperMapPayload(t *testing.T) {
 						map[string]any{"summary": "{{.artist}} - {{.title}}"},
 					},
 				},
+				"failed": `Song: {{slice .title 0 30}}`,
 			},
 			want: map[string]any{
 				"event": map[string]any{
@@ -28,6 +29,7 @@ func TestPayloadMapperMapPayload(t *testing.T) {
 						map[string]any{"summary": "Test Artist - Test Song"},
 					},
 				},
+				"failed": "",
 			},
 		},
 		{

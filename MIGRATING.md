@@ -38,7 +38,7 @@ V3 centralizes more validation at startup and rejects invalid or ambiguous setti
 - unknown HTTP `responseType` values; and
 - invalid payload templates.
 
-An HTTP endpoint that used `"responseType": "custom"` with a payload mapping must use `"responseType": "json"` in v3. The payload mapping itself is unchanged.
+An HTTP endpoint that used `"responseType": "custom"` with a payload mapping must use `"responseType": "json"` in v3. A JSON mapping with a single text field now keeps its key: `{"track":"Song"}` where clients previously received `"Song"`.
 
 Polled URLs, `-healthcheck` and updates to Icecast and Stereo Tool no longer follow redirects, so configure the final address. A polled URL and `-healthcheck` now need a 2xx answer, and a polled answer can be at most 1 MiB.
 

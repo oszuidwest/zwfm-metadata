@@ -477,7 +477,7 @@ When using GET requests, the URL output supports Go template syntax for dynamic 
 - Template: `?title={{.title}}&artist={{.artist}}`
 - Result: `?title=Rock+%26+Roll&artist=AC%2FDC`
 
-Templates can use the fields and functions listed under [Available Fields](#available-fields) and [Available Template Functions](#available-template-functions). For GET requests, `{{.type}}` is empty and `urlquery` encodes twice, so leave that function out unless the value goes inside a nested URL.
+Templates can use the fields and functions listed under [Available Fields](#available-fields) and [Available Template Functions](#available-template-functions). For GET requests, `{{.type}}` is empty and `urlquery` encodes twice, so leave that function out unless the value goes inside a nested URL. Keep each template block on one side of the first `?`, and use `printf` only after it.
 
 **Examples:**
 

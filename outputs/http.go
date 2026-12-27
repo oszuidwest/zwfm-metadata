@@ -2,8 +2,8 @@ package outputs
 
 import (
 	"encoding/json"
+	"encoding/xml"
 	"fmt"
-	"html"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -106,6 +106,7 @@ func (h *HTTPOutput) Send(st *core.StructuredText) error {
 }
 
 func (h *HTTPOutput) serve(w http.ResponseWriter, path string) {
+	w.Header().Set("Access-Control-Allow-Origin", "*")
 	responses := h.responses.Load()
 	if responses == nil {
 		w.WriteHeader(http.StatusNoContent)
@@ -118,7 +119,6 @@ func (h *HTTPOutput) serve(w http.ResponseWriter, path string) {
 	}
 
 	w.Header().Set("Content-Type", response.contentType)
-	w.Header().Set("Access-Control-Allow-Origin", "*")
 
 	if _, err := w.Write(response.data); err != nil {
 		slog.Error("Failed to write HTTP response", "output", h.GetName(), "path", path, "error", err)
@@ -129,12 +129,9 @@ func (h *HTTPOutput) serve(w http.ResponseWriter, path string) {
 func (e httpEndpoint) render(metadata *UniversalMetadata) (httpResponse, error) {
 	if e.mapper != nil {
 		mapped := e.mapper.MapPayload(metadata.ToTemplateData())
-		if len(mapped) == 1 {
+		if e.responseType != "json" && len(mapped) == 1 {
 			for _, value := range mapped {
 				if str, ok := value.(string); ok {
-					if e.responseType == "json" {
-						return jsonResponse(str)
-					}
 					return rawResponse(str, e.responseType), nil
 				}
 			}
@@ -153,7 +150,7 @@ func (e httpEndpoint) render(metadata *UniversalMetadata) (httpResponse, error) 
 }
 
 func rawResponse(body, responseType string) httpResponse {
-	contentType := "text/plain"
+	contentType := "text/plain; charset=utf-8"
 	if responseType == "xml" {
 		contentType = "application/xml"
 	}
@@ -166,6 +163,12 @@ func jsonResponse(data any) (httpResponse, error) {
 		return httpResponse{}, err
 	}
 	return httpResponse{data: encoded, contentType: "application/json"}, nil
+}
+
+func xmlText(s string) string {
+	var b strings.Builder
+	_ = xml.EscapeText(&b, []byte(s))
+	return b.String()
 }
 
 func buildXMLString(metadata *UniversalMetadata) string {
@@ -184,11 +187,11 @@ func buildXMLString(metadata *UniversalMetadata) string {
     <updated_at>%s</updated_at>
     <expires_at>%s</expires_at>
 </metadata>`,
-		html.EscapeString(metadata.FormattedMetadata),
-		html.EscapeString(metadata.SongID),
-		html.EscapeString(metadata.Title),
-		html.EscapeString(metadata.Artist),
-		html.EscapeString(metadata.Duration),
+		xmlText(metadata.FormattedMetadata),
+		xmlText(metadata.SongID),
+		xmlText(metadata.Title),
+		xmlText(metadata.Artist),
+		xmlText(metadata.Duration),
 		metadata.UpdatedAt.Format(time.RFC3339),
 		expiresAt,
 	)

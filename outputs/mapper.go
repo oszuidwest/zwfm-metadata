@@ -125,7 +125,7 @@ func (pm *PayloadMapper) processTemplate(s string, data any) string {
 	var b strings.Builder
 	if err := tmpl.Execute(&b, data); err != nil {
 		slog.Error("Failed to execute template", "template", s, "error", err)
-		return s
+		return ""
 	}
 	return b.String()
 }
