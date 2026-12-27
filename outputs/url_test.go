@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 
 	"zwfm-metadata/config"
@@ -45,19 +44,22 @@ func TestURLOutput_SendsBearerTokenAndPayload(t *testing.T) {
 
 func TestURLOutputReportsRedirect(t *testing.T) {
 	mux := http.NewServeMux()
-	mux.Handle("/old", http.RedirectHandler("/new", http.StatusMovedPermanently))
+	mux.Handle("/old", http.RedirectHandler("/new?key=secret", http.StatusMovedPermanently))
 	mux.HandleFunc("/new", func(http.ResponseWriter, *http.Request) {
 		t.Error("redirect was followed")
 	})
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
 
-	output, err := NewURLOutput("test", config.URLOutputConfig{URL: server.URL + "/old", Method: http.MethodPost})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := output.Send(&core.StructuredText{Title: "Test"}); err == nil || !strings.Contains(err.Error(), "status 301") {
-		t.Fatalf("Send() error = %v, want status 301", err)
+	for _, method := range []string{http.MethodGet, http.MethodPost} {
+		output, err := NewURLOutput("test", config.URLOutputConfig{URL: server.URL + "/old", Method: method})
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = output.Send(&core.StructuredText{Title: "Test"})
+		if want := "send " + method + " request: status 301"; err == nil || err.Error() != want {
+			t.Errorf("Send() error = %v, want %s", err, want)
+		}
 	}
 }
 

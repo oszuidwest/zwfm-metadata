@@ -42,7 +42,7 @@ func do(req *http.Request) (*http.Response, error) {
 	return resp, errors.Unwrap(err) // Do wraps every error in one with the full URL, which can hold a key.
 }
 
-// DoOK reports non-2xx responses, redirects included, with up to 4 KiB of response body.
+// DoOK reports non-2xx responses, redirects included. For a 4xx or 5xx the error has up to 4 KiB of the body.
 func DoOK(req *http.Request) error {
 	resp, err := doStatusOK(req)
 	if err != nil {
@@ -77,6 +77,10 @@ func doStatusOK(req *http.Request) (*http.Response, error) {
 	}
 	defer resp.Body.Close() //nolint:errcheck // Best-effort cleanup
 
+	if resp.StatusCode < 400 {
+		// The page of a redirect often shows the new address, key included.
+		return nil, fmt.Errorf("status %d", resp.StatusCode)
+	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBodyBytes))
 	if err != nil {
 		return nil, fmt.Errorf("status %d: read response body: %w", resp.StatusCode, err)
