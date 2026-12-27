@@ -48,7 +48,9 @@ These checks do not replace validation of every external service or application-
 
 V3 targets Stereo Tool 11. It writes Streaming Output Song to field `6751` and FM RDS RadioText to field `9985`.
 
-Upgrade Stereo Tool before deploying v3 and add the `rds` formatter to every Stereo Tool output. The formatter keeps RadioText within 64 characters and converts characters outside its table, which is measured on Stereo Tool 11.06. Keep Stereo Tool's `Input character encoding` on UTF-8.
+Upgrade Stereo Tool before deploying v3 and add the `rds` formatter to every Stereo Tool output. The formatter keeps RadioText within 64 characters and converts characters outside the RDS character set.
+
+The output sets Stereo Tool's `Input character encoding` to Raw RDS characters. The setting applies to all RDS texts, so do not use accented letters in a PS, Long PS or PTYN text entered in Stereo Tool. Set it back to UTF-8 if you return to v2.
 
 V3 fixes request encoding for metadata containing `/`, `&`, `+`, `%`, or `?`. Check both Song and Current RadioText after the upgrade.
 

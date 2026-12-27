@@ -15,7 +15,7 @@ import (
 
 const stereoToolStored = `{ "9985": { "enabled": "1", "active": "1", "value_text": "x", "value": "x", "type": "string", "text": "RadioText"} }`
 
-func stereoToolRequests(t *testing.T, st *core.StructuredText, capture func(*http.Request) string) []string {
+func stereoToolRequests(t *testing.T, capture func(*http.Request) string, texts ...*core.StructuredText) []string {
 	t.Helper()
 	var mu sync.Mutex
 	var got []string
@@ -25,8 +25,10 @@ func stereoToolRequests(t *testing.T, st *core.StructuredText, capture func(*htt
 		got = append(got, capture(r))
 		_, _ = w.Write([]byte(stereoToolStored))
 	})
-	if err := output.Send(st); err != nil {
-		t.Fatalf("Send() error = %v", err)
+	for _, st := range texts {
+		if err := output.Send(st); err != nil {
+			t.Fatalf("Send() error = %v", err)
+		}
 	}
 	mu.Lock()
 	defer mu.Unlock()
@@ -35,16 +37,23 @@ func stereoToolRequests(t *testing.T, st *core.StructuredText, capture func(*htt
 
 func TestStereoToolOutput_FieldIDs(t *testing.T) {
 	st := &core.StructuredText{Artist: "Artist", Separator: "/", Title: "Title & More + 100%?"}
-	got := stereoToolRequests(t, st, func(r *http.Request) string { return r.RequestURI })
+	next := &core.StructuredText{Title: "Ke$ha Café Ж"}
+	got := stereoToolRequests(t, func(r *http.Request) string { return r.RequestURI }, st, next)
 
-	// Pins the wire contract: Streaming Output Song and FM RDS Radio Text, each as
-	// {"<id>":{"forced":"1","new_value":...}} percent-encoded with spaces as %20.
-	// Only RadioText escapes the "/", as %5C%2F.
-	requestURI := func(id, slash string) string {
-		return "/json-1/lis%7B%22" + id + "%22%3A%7B%22forced%22%3A%221%22%2C" +
-			"%22new_value%22%3A%22Artist" + slash + "Title%20%26%20More%20%2B%20100%25%3F%22%7D%7D"
+	// Pins the wire contract: Input character encoding, Streaming Output Song and FM RDS
+	// Radio Text, each as {"<id>":{"forced":"1","new_value":...}} percent-encoded with
+	// spaces as %20. Only RadioText escapes the "/", as %5C%2F.
+	requestURI := func(id, value string) string {
+		return "/json-1/lis%7B%22" + id + "%22%3A%7B%22forced%22%3A%221%22%2C%22new_value%22%3A%22" + value + "%22%7D%7D"
 	}
-	if want := []string{requestURI("6751", "%2F"), requestURI("9985", "%5C%2F")}; !slices.Equal(got, want) {
+	want := []string{
+		requestURI("544", "2"), requestURI("544", "2"),
+		requestURI("6751", "Artist%2FTitle%20%26%20More%20%2B%20100%25%3F"),
+		requestURI("6751", "Ke%24ha%20Caf%C3%A9%20%D0%96"),
+		requestURI("9985", "Artist%5C%2FTitle%20%26%20More%20%2B%20100%25%3F"),
+		requestURI("9985", "Ke%ABha%20Caf%82%20"),
+	}
+	if !slices.Equal(got, want) {
 		t.Errorf("request URIs = %q, want %q", got, want)
 	}
 }
@@ -62,8 +71,9 @@ func TestStereoToolOutput_SendsValuesLiterally(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.metadata, func(t *testing.T) {
 			st := &core.StructuredText{Title: tt.metadata}
-			got := stereoToolRequests(t, st, func(r *http.Request) string { return r.URL.Path })
+			got := stereoToolRequests(t, func(r *http.Request) string { return r.URL.Path }, st)
 			want := []string{
+				`/json-1/lis{"544":{"forced":"1","new_value":"2"}}`,
 				`/json-1/lis{"6751":{"forced":"1","new_value":` + tt.wantSong + `}}`,
 				`/json-1/lis{"9985":{"forced":"1","new_value":` + tt.wantRT + `}}`,
 			}
@@ -75,12 +85,15 @@ func TestStereoToolOutput_SendsValuesLiterally(t *testing.T) {
 }
 
 func TestStereoToolOutput_ReturnsFieldErrors(t *testing.T) {
-	output := newTestStereoToolOutput(t, func(w http.ResponseWriter, _ *http.Request) {
+	output := newTestStereoToolOutput(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "9985") {
+			t.Error("sent RadioText without the encoding it needs")
+		}
 		http.Error(w, "unknown field", http.StatusBadRequest)
 	})
 
 	err := output.Send(&core.StructuredText{Title: "Artist - Title"})
-	for _, field := range []string{"Streaming Output Song", "FM RDS Radio Text"} {
+	for _, field := range []string{"Streaming Output Song", "Input character encoding"} {
 		if err == nil || !strings.Contains(err.Error(), field) {
 			t.Errorf("Send() error = %v, want an error for %s", err, field)
 		}
@@ -88,27 +101,25 @@ func TestStereoToolOutput_ReturnsFieldErrors(t *testing.T) {
 }
 
 func TestStereoToolOutput_ChecksResponseBody(t *testing.T) {
-	const (
-		unknownID   = `{ "6751": "ERROR_UNKNOWN_ID" }`
-		parserError = `{ "error 0": "ERROR_REACHED_END_WITHOUT_CLOSING_QUOTE", "error 1": "ERROR_NOT_ALL_BRACKETS_MATCHED" }`
-	)
+	const parserError = `{ "error 0": "ERROR_REACHED_END_WITHOUT_CLOSING_QUOTE", "error 1": "ERROR_NOT_ALL_BRACKETS_MATCHED" }`
 	tests := []struct {
-		name      string
-		song      string
-		radioText string
-		wantErr   string
+		name     string
+		field    string
+		response string
+		wantErr  string
 	}{
-		{name: "plugin build without Song", song: unknownID, radioText: stereoToolStored},
-		{name: "unknown RadioText", song: stereoToolStored, radioText: unknownID, wantErr: "FM RDS Radio Text"},
-		{name: "refused RadioText", song: stereoToolStored, radioText: parserError, wantErr: "ERROR_REACHED_END"},
-		{name: "refused Song", song: parserError, radioText: stereoToolStored, wantErr: "Streaming Output Song"},
+		{name: "plugin build without Song", field: "6751", response: `{ "6751": "ERROR_UNKNOWN_ID" }`},
+		{name: "unknown encoding", field: "544", response: `{ "544": "ERROR_UNKNOWN_ID" }`, wantErr: "Input character encoding"},
+		{name: "unknown RadioText", field: "9985", response: `{ "9985": "ERROR_UNKNOWN_ID" }`, wantErr: "FM RDS Radio Text"},
+		{name: "refused RadioText", field: "9985", response: parserError, wantErr: "ERROR_REACHED_END"},
+		{name: "refused Song", field: "6751", response: parserError, wantErr: "Streaming Output Song"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			output := newTestStereoToolOutput(t, func(w http.ResponseWriter, r *http.Request) {
-				body := tt.radioText
-				if strings.Contains(r.URL.Path, "6751") {
-					body = tt.song
+				body := stereoToolStored
+				if strings.Contains(r.URL.Path, tt.field) {
+					body = tt.response
 				}
 				_, _ = w.Write([]byte(body))
 			})

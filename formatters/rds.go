@@ -2,6 +2,7 @@ package formatters
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -15,17 +16,16 @@ const maxRDSLength = 64
 // maxRDSAffix leaves 16 characters for the song, including the separator.
 const maxRDSAffix = 48
 
-// rdsCharset holds the non-ASCII characters of the basic RDS character set (IEC 62106-4
-// Table 4) that Stereo Tool 11.06 puts on air with the code from that table, measured
-// on its composite output. One row per table column. Other characters are transliterated.
-const rdsCharset = "áàéèíìóòúùÑÇŞßĲ" +
-	"âäêëîïôöûüñçşğĳ" +
-	"α©‰Ğěňőπ£" +
-	"¹²³±İńűµ¿÷°¼½¾§" +
+// rdsCharset holds codes 0x80 to 0xFE of the basic RDS character set (IEC 62106-4
+// Table 4) in code order, one row per table column.
+var rdsCharset = []rune("áàéèíìóòúùÑÇŞß¡Ĳ" +
+	"âäêëîïôöûüñçşğıĳ" +
+	"ªα©‰Ğěňőπ€£$←↑→↓" +
+	"º¹²³±İńűµ¿÷°¼½¾§" +
 	"ÁÀÉÈÍÌÓÒÚÙŘČŠŽĐĿ" +
 	"ÂÄÊËÎÏÔÖÛÜřčšžđŀ" +
-	"ÃÅÆŒÝÕØÞŊŔĆŚŹŦ" +
-	"ãåæœŵýõøþŋŕćśźŧ"
+	"ÃÅÆŒŷÝÕØÞŊŔĆŚŹŦð" +
+	"ãåæœŵýõøþŋŕćśźŧ")
 
 var (
 	// bracketRegex matches [...] and (...), the latter with one nested level.
@@ -35,36 +35,21 @@ var (
 	remixRegex   = regexp.MustCompile(`(?i) - .*\b(Remix|Mix|Edit|Version|Instrumental|Acoustic|Live|Remaster|Radio)(ed|es)?\b.*$`)
 )
 
-// multiCharMappings maps Unicode characters that expand to multiple ASCII characters.
-var multiCharMappings = map[rune]string{
-	'ﬁ': "fi", 'ﬂ': "fl", 'ﬀ': "ff", 'ﬃ': "ffi", 'ﬄ': "ffl",
-	'…': "...", '€': "EUR",
-	'ﬅ': "st", 'ﬆ': "st",
-	'ǈ': "Lj", 'ǉ': "lj", 'Ǉ': "LJ",
-	'ǋ': "Nj", 'ǌ': "nj", 'Ǌ': "NJ",
-	'ǅ': "Dz", 'ǆ': "dz", 'Ǆ': "DZ",
-}
-
-// nonASCIIToASCII maps characters that NFD does not split into a base letter and marks.
-var nonASCIIToASCII = map[rune]rune{
+// asciiSpellings maps characters to ASCII, after NFD has split off any accents.
+var asciiSpellings = map[rune]string{
+	// ASCII without a code in the RDS table
+	'^': "-", '~': "-", '`': "'",
 	// Punctuation
-	'‘': '\'', '’': '\'', '‚': '\'', '‛': '\'', '´': '\'',
-	'“': '"', '”': '"', '„': '"',
-	'‐': '-', '‑': '-', '–': '-', '—': '-', '―': '-',
-	// Nordic/Scandinavian
-	'ø': 'o', 'Ø': 'O',
-	// Icelandic
-	'ð': 'd', 'Ð': 'D',
-	// Slavic/Vietnamese
-	'ł': 'l', 'Ł': 'L', 'đ': 'd', 'Đ': 'D', 'ħ': 'h', 'Ħ': 'H',
-	// Turkish
-	'ı': 'i',
-	// Catalan
-	'ŀ': 'l', 'Ŀ': 'L',
-	// Sami
-	'ŋ': 'n', 'Ŋ': 'N', 'ŧ': 't', 'Ŧ': 'T',
-	// Additional stroke variants
-	'ƀ': 'b', 'Ƀ': 'B', 'ɉ': 'j', 'Ɉ': 'J', 'ƶ': 'z', 'Ƶ': 'Z',
+	'‘': "'", '’': "'", '‚': "'", '‛': "'", '´': "'",
+	'“': `"`, '”': `"`, '„': `"`,
+	'‐': "-", '‑': "-", '–': "-", '—': "-", '―': "-", '…': "...",
+	// Ligatures and digraphs
+	'ﬁ': "fi", 'ﬂ': "fl", 'ﬀ': "ff", 'ﬃ': "ffi", 'ﬄ': "ffl", 'ﬅ': "st", 'ﬆ': "st",
+	'ǈ': "Lj", 'ǉ': "lj", 'Ǉ': "LJ", 'ǋ': "Nj", 'ǌ': "nj", 'Ǌ': "NJ",
+	'ǅ': "Dz", 'ǆ': "dz", 'Ǆ': "DZ",
+	// Nordic, Icelandic, Slavic and other letters with a stroke
+	'ø': "o", 'Ø': "O", 'Ð': "D", 'ł': "l", 'Ł': "L", 'ħ': "h", 'Ħ': "H",
+	'ƀ': "b", 'Ƀ': "B", 'ɉ': "j", 'Ɉ': "J", 'ƶ': "z", 'Ƶ': "Z",
 }
 
 // RDSFormatter formats metadata for RDS RadioText display with 64-character limit.
@@ -188,35 +173,38 @@ func truncateAtWord(s string, maxRunes int) string {
 	return strings.TrimSpace(string(truncated))
 }
 
-// filterVisibleText keeps printable ASCII and rdsCharset, writes all white space as spaces,
-// and transliterates the rest per character.
+// EncodeRDS converts formatted text to the codes of the basic RDS character set.
+func EncodeRDS(text string) string {
+	var b strings.Builder
+	for _, r := range text {
+		if i := slices.Index(rdsCharset, r); i >= 0 {
+			b.WriteByte(byte(0x80 + i)) //nolint:gosec // The table ends at 0xFE.
+		} else if r < 0x80 {
+			b.WriteByte(byte(r)) //nolint:gosec // ASCII fits in a byte.
+		}
+	}
+	return b.String()
+}
+
+// filterVisibleText keeps rdsCharset, writes all white space as spaces, converts the rest
+// to ASCII per character, and drops what has no ASCII form.
 func filterVisibleText(text string) string {
 	var b strings.Builder
 	for _, r := range norm.NFC.String(text) {
 		switch {
-		case r >= 32 && r <= 126, strings.ContainsRune(rdsCharset, r):
+		case slices.Contains(rdsCharset, r):
 			b.WriteRune(r)
 		case unicode.IsSpace(r):
 			b.WriteByte(' ')
-		case r > 127:
-			writeASCII(&b, r)
+		default:
+			for _, c := range norm.NFD.String(string(r)) {
+				if spelling, ok := asciiSpellings[c]; ok {
+					b.WriteString(spelling)
+				} else if c >= 32 && c <= 126 {
+					b.WriteRune(c)
+				}
+			}
 		}
 	}
 	return strings.TrimSpace(b.String())
-}
-
-// writeASCII writes the ASCII spelling of r, or nothing when it has none. NFD splits an
-// accented letter, and only the base letter has a mapping.
-func writeASCII(b *strings.Builder, r rune) {
-	if mapped, ok := multiCharMappings[r]; ok {
-		b.WriteString(mapped)
-		return
-	}
-	for _, c := range norm.NFD.String(string(r)) {
-		if c <= 127 {
-			b.WriteRune(c)
-		} else if mapped, ok := nonASCIIToASCII[c]; ok {
-			b.WriteRune(mapped)
-		}
-	}
 }
