@@ -2,6 +2,7 @@ package utils
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -37,10 +38,11 @@ func Get(ctx context.Context, rawURL string) (*http.Response, error) {
 
 func do(req *http.Request) (*http.Response, error) {
 	req.Header.Set("User-Agent", UserAgent())
-	return httpClient.Do(req) //nolint:gosec // Targets are supplied by the operator.
+	resp, err := httpClient.Do(req) //nolint:gosec // Targets are supplied by the operator.
+	return resp, errors.Unwrap(err) // Client.Do always wraps errors in *url.Error, which prints the URL.
 }
 
-// DoOK reports non-2xx responses, redirects included, with up to 4 KiB of response body.
+// DoOK reports non-2xx responses, redirects included, with up to 4 KiB of the body for 4xx and 5xx.
 func DoOK(req *http.Request) error {
 	resp, err := doStatusOK(req)
 	if err != nil {
@@ -75,6 +77,10 @@ func doStatusOK(req *http.Request) (*http.Response, error) {
 	}
 	defer resp.Body.Close() //nolint:errcheck // Best-effort cleanup
 
+	if resp.StatusCode < 400 {
+		// The page of a redirect can show the new URL, with a key in it.
+		return nil, fmt.Errorf("status %d", resp.StatusCode)
+	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBodyBytes))
 	if err != nil {
 		return nil, fmt.Errorf("status %d: read response body: %w", resp.StatusCode, err)
@@ -82,17 +88,17 @@ func doStatusOK(req *http.Request) (*http.Response, error) {
 	return nil, fmt.Errorf("status %d: %s", resp.StatusCode, body)
 }
 
-// ValidateHTTPURL accepts absolute HTTP and HTTPS URLs.
+// ValidateHTTPURL accepts absolute HTTP and HTTPS URLs. Its errors leave out the URL, which can have a key.
 func ValidateHTTPURL(rawURL string) error {
 	parsed, err := url.Parse(rawURL)
 	if err != nil {
-		return fmt.Errorf("invalid url %q: %w", rawURL, err)
+		return errors.New("invalid url")
 	}
 	if parsed.Scheme != "http" && parsed.Scheme != "https" {
-		return fmt.Errorf("url %q must use http or https scheme, got %q", rawURL, parsed.Scheme)
+		return fmt.Errorf("url must use http or https scheme, got %q", parsed.Scheme)
 	}
 	if parsed.Host == "" {
-		return fmt.Errorf("url %q must include a host", rawURL)
+		return errors.New("url must include a host")
 	}
 	return nil
 }

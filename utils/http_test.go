@@ -14,9 +14,10 @@ import (
 )
 
 func TestDoOKLimitsErrorResponseBody(t *testing.T) {
+	body := strings.Repeat("x", maxBodyBytes)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusBadGateway)
-		_, _ = w.Write([]byte(strings.Repeat("x", maxBodyBytes*2)))
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(body + "extra"))
 	}))
 	t.Cleanup(server.Close)
 
@@ -24,12 +25,8 @@ func TestDoOKLimitsErrorResponseBody(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = DoOK(req)
-	if err == nil || !strings.Contains(err.Error(), "status 502") {
-		t.Fatalf("DoOK() error = %v, want status 502", err)
-	}
-	if len(err.Error()) > maxBodyBytes+100 {
-		t.Fatalf("DoOK() error length = %d, want bounded response body", len(err.Error()))
+	if err := DoOK(req); err == nil || err.Error() != "status 400: "+body {
+		t.Fatalf("DoOK() error = %v, want status 400 and the first %d bytes of the body", err, maxBodyBytes)
 	}
 }
 
@@ -67,9 +64,19 @@ func TestGetDoesNotFollowRedirects(t *testing.T) {
 	}
 }
 
-func TestValidateHTTPURLRefusesOtherSchemes(t *testing.T) {
-	if err := ValidateHTTPURL("ftp://example.com/now.txt"); err == nil {
-		t.Fatal("ValidateHTTPURL() error = nil, want an error for an ftp URL")
+func TestErrorsLeaveOutURL(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, requestErr := Get(ctx, "https://example.com?key=secret") //nolint:bodyclose // There is no response.
+	for name, err := range map[string]error{
+		"failed request": requestErr,
+		"invalid URL":    ValidateHTTPURL("https://example.com:secret/now"),
+		"other scheme":   ValidateHTTPURL("ftp://example.com?key=secret"),
+		"no host":        ValidateHTTPURL("https:/now?key=secret"),
+	} {
+		if err == nil || strings.Contains(err.Error(), "secret") {
+			t.Errorf("%s: error = %v, want an error without the URL", name, err)
+		}
 	}
 }
 
