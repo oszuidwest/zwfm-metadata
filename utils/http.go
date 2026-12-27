@@ -92,7 +92,7 @@ func doStatusOK(req *http.Request) (*http.Response, error) {
 func ValidateHTTPURL(rawURL string) error {
 	parsed, err := url.Parse(rawURL)
 	if err != nil {
-		return fmt.Errorf("invalid url: %w", errors.Unwrap(err))
+		return errors.New("invalid url")
 	}
 	if parsed.Scheme != "http" && parsed.Scheme != "https" {
 		return fmt.Errorf("url must use http or https scheme, got %q", parsed.Scheme)

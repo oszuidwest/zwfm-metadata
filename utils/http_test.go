@@ -70,7 +70,7 @@ func TestErrorsLeaveOutURL(t *testing.T) {
 	_, requestErr := Get(ctx, "https://example.com?key=secret") //nolint:bodyclose // There is no response.
 	for name, err := range map[string]error{
 		"failed request": requestErr,
-		"invalid URL":    ValidateHTTPURL("https://example.com/%zz?key=secret"),
+		"invalid URL":    ValidateHTTPURL("https://example.com:secret/now"),
 		"other scheme":   ValidateHTTPURL("ftp://example.com?key=secret"),
 		"no host":        ValidateHTTPURL("https:/now?key=secret"),
 	} {
