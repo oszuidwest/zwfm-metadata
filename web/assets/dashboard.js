@@ -114,7 +114,7 @@ function formatDisplayTime(timestamp, useRelative) {
         return `${diffSeconds}s ago`;
     }
 
-    return date.toLocaleTimeString();
+    return date.toLocaleString();
 }
 
 // Refresh relative times locally because the server pushes only state changes.
