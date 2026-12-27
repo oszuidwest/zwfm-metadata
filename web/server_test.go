@@ -3,7 +3,6 @@ package web
 import (
 	"bufio"
 	"bytes"
-	"context"
 	"errors"
 	"net"
 	"net/http"
@@ -14,24 +13,18 @@ import (
 	"time"
 
 	"zwfm-metadata/core"
-	"zwfm-metadata/utils"
 )
 
-func TestServerStartReturnsBindFailure(t *testing.T) {
+func TestNewServerReturnsBindFailure(t *testing.T) {
 	listener, err := net.Listen("tcp", ":0") //nolint:gosec // Test-only listener reserves a wildcard port and serves no data.
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = listener.Close() })
 
-	server := &Server{
-		port:         listener.Addr().(*net.TCPAddr).Port,
-		router:       core.NewMetadataRouter(),
-		dashboardHub: utils.NewWebSocketHub("test"),
-	}
-	err = server.Start(context.Background())
+	_, err = NewServer(listener.Addr().(*net.TCPAddr).Port, core.NewMetadataRouter(), "", "#e6007e")
 	if _, ok := errors.AsType[*net.OpError](err); !ok {
-		t.Fatalf("Start() error = %v, want bind failure", err)
+		t.Fatalf("NewServer() error = %v, want bind failure", err)
 	}
 }
 
@@ -59,6 +52,7 @@ func TestIdleDashboardGetsHeartbeatWellWithinSilenceTimeout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = server.listener.Close() })
 
 	synctest.Test(t, func(t *testing.T) {
 		conn, client := net.Pipe()

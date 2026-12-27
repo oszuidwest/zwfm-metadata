@@ -9,8 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
-	"strconv"
 	"time"
 
 	"zwfm-metadata/core"
@@ -31,9 +31,8 @@ type metadataUpdater interface {
 
 // Server provides the HTTP dashboard, API endpoints, and WebSocket connections.
 type Server struct {
-	port          int
+	listener      net.Listener
 	router        *core.MetadataRouter
-	server        *http.Server
 	dashboardHub  *utils.WebSocketHub
 	dashboardPage []byte
 	assets        map[string]asset
@@ -44,15 +43,19 @@ type dashboardData struct {
 	Outputs []core.OutputStatus `json:"outputs"`
 }
 
-// NewServer initializes the server with pre-generated icons and a dashboard WebSocket hub.
+// NewServer opens the port, so that a second program on it stops before it sends anything.
 func NewServer(port int, router *core.MetadataRouter, stationName, brandColor string) (*Server, error) {
 	assets, err := iconAssets(brandColor)
 	if err != nil {
 		return nil, err
 	}
+	listener, err := net.Listen("tcp", fmt.Sprintf(":%d", port))
+	if err != nil {
+		return nil, err
+	}
 
 	s := &Server{
-		port:          port,
+		listener:      listener,
 		router:        router,
 		dashboardHub:  utils.NewWebSocketHub("dashboard"),
 		dashboardPage: []byte(dashboardHTML(stationName, brandColor, utils.Version, utils.GetBuildYear())),
@@ -82,8 +85,7 @@ func (s *Server) Start(ctx context.Context) error {
 		}
 	}
 
-	s.server = &http.Server{
-		Addr:              ":" + strconv.Itoa(s.port),
+	server := &http.Server{
 		Handler:           noIndexMiddleware(mux),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       15 * time.Second,
@@ -91,7 +93,7 @@ func (s *Server) Start(ctx context.Context) error {
 		IdleTimeout:       60 * time.Second,
 	}
 
-	slog.Info("Starting web server", "port", s.port)
+	slog.Info("Starting web server", "address", s.listener.Addr())
 
 	serverCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -99,7 +101,7 @@ func (s *Server) Start(ctx context.Context) error {
 
 	serveErr := make(chan error, 1)
 	go func() {
-		serveErr <- s.server.ListenAndServe()
+		serveErr <- server.Serve(s.listener)
 	}()
 
 	select {
@@ -112,7 +114,7 @@ func (s *Server) Start(ctx context.Context) error {
 		slog.Info("Shutting down web server")
 		shutdownCtx, cancelShutdown := context.WithTimeout(context.WithoutCancel(ctx), shutdownTimeout)
 		defer cancelShutdown()
-		if err := s.server.Shutdown(shutdownCtx); err != nil {
+		if err := server.Shutdown(shutdownCtx); err != nil {
 			return err
 		}
 		if err := <-serveErr; !errors.Is(err, http.ErrServerClosed) {
