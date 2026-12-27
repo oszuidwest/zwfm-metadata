@@ -1,5 +1,4 @@
-// Package utils provides utility functions for file operations, JSON processing,
-// HTTP requests, version information, and WebSocket management.
+// Package utils holds helpers shared by the other packages.
 package utils
 
 import (
@@ -18,7 +17,7 @@ func UserAgent() string {
 	return "zwfm-metadata/" + Version
 }
 
-// GetBuildYear returns the year from the build time.
+// GetBuildYear returns the year from the build time, or the current year if that is unknown.
 func GetBuildYear() string {
 	t, err := time.Parse(time.RFC3339, BuildTime)
 	if err != nil {

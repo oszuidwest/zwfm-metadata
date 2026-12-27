@@ -1,28 +1,23 @@
 # syntax=docker/dockerfile:1
 
-# Build stage
 FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine3.24 AS builder
 
 WORKDIR /src
 
-# Copy go mod files
 COPY go.mod go.sum ./
 RUN --mount=type=cache,target=/go/pkg/mod \
     go mod download && go mod verify
 
-# Copy source and build
 COPY . .
 
 # Use Docker's automatic platform variables
 ARG TARGETOS
 ARG TARGETARCH
 
-# Build arguments for version information
 ARG VERSION=dev
 ARG COMMIT=unknown
 ARG BUILD_TIME=unknown
 
-# Build the binary for the target platform
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     CGO_ENABLED=0 \
@@ -35,7 +30,6 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     -o /runtime/app/zwfm-metadata . && \
     cp config-example.json /runtime/app/config-example.json
 
-# Runtime stage
 # Chainguard static publishes only :latest (rolling) plus immutable digests; pin via digest in CI for reproducibility.
 # hadolint ignore=DL3007
 FROM cgr.dev/chainguard/static:latest
@@ -50,12 +44,9 @@ COPY --from=builder --chown=1000:1000 /runtime/app /app
 WORKDIR /app
 USER 1000:1000
 
-# Expose port
 EXPOSE 9000
 
-# Health check
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
     CMD ["/app/zwfm-metadata", "-healthcheck", "http://127.0.0.1:9000/"]
 
-# Set default command
 CMD ["/app/zwfm-metadata", "-config", "/app/config.json"]

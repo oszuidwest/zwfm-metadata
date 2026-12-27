@@ -1,45 +1,36 @@
-/* ==========================================================================
-   Design Tokens
-   ========================================================================== */
+/* Design Tokens */
 
 :root {
-    /* Brand color is injected inline via Go template */
+    /* web/dashboard.go sets --brand inline */
     --brand-15: color-mix(in srgb, var(--brand) 15%, transparent);
     --brand-20: color-mix(in srgb, var(--brand) 20%, transparent);
     --brand-30: color-mix(in srgb, var(--brand) 30%, transparent);
 
-    /* Status */
     --success: #10b981;
     --warning: #f59e0b;
     --danger: #ef4444;
 
-    /* Surfaces */
     --bg-page: #f3f4f6;
     --bg-card: #ffffff;
     --bg-subtle: #f9fafb;
 
-    /* Text */
     --text-primary: #111827;
     --text-secondary: #374151;
     --text-tertiary: #4b5563;
     --text-muted: #6b7280;
     --text-faint: #9ca3af;
 
-    /* Borders */
     --border: rgba(229, 231, 235, 0.8);
     --ring: #d1d5db;
 
-    /* Effects */
     --shadow:
         0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -2px rgba(0, 0, 0, 0.1);
     --shadow-hover:
         0 8px 12px -4px rgba(0, 0, 0, 0.1), 0 3px 6px -4px rgba(0, 0, 0, 0.1);
     --shadow-sm: 0 1px 2px 0 rgba(0, 0, 0, 0.05);
 
-    /* Header */
     --header-slate: #334155;
 
-    /* Typography */
     --font-sans:
         ui-sans-serif, system-ui, sans-serif, "Apple Color Emoji",
         "Segoe UI Emoji";
@@ -76,9 +67,7 @@
     }
 }
 
-/* ==========================================================================
-   Base
-   ========================================================================== */
+/* Base */
 
 *,
 *::before,
@@ -101,9 +90,7 @@ body {
     -moz-osx-font-smoothing: grayscale;
 }
 
-/* ==========================================================================
-   Layout
-   ========================================================================== */
+/* Layout */
 
 .container {
     max-width: 80rem;
@@ -166,11 +153,8 @@ body {
     }
 }
 
-/* ==========================================================================
-   Utilities (used by JavaScript)
-   ========================================================================== */
+/* Utilities, mostly used by dashboard.js */
 
-/* Layout */
 .flex {
     display: flex;
 }
@@ -184,7 +168,6 @@ body {
     gap: 0.5rem;
 }
 
-/* Typography */
 .text-sm {
     font-size: 0.875rem;
     line-height: 1.25rem;
@@ -212,7 +195,6 @@ body {
     word-break: break-all;
 }
 
-/* Colors */
 .text-brand {
     color: var(--brand);
 }
@@ -235,7 +217,6 @@ body {
     color: var(--text-faint);
 }
 
-/* Spacing */
 .mb-2 {
     margin-bottom: 0.5rem;
 }
@@ -265,7 +246,6 @@ body {
     border-top: 1px solid var(--border);
 }
 
-/* Stacking */
 .space-y-1 > * + * {
     margin-top: 0.25rem;
 }
@@ -273,7 +253,6 @@ body {
     margin-top: 1rem;
 }
 
-/* Status backgrounds */
 .bg-success {
     background-color: var(--success);
 }
@@ -284,9 +263,7 @@ body {
     background-color: var(--danger);
 }
 
-/* ==========================================================================
-   Site Header
-   ========================================================================== */
+/* Site Header */
 
 .site-header {
     background: var(--bg-card);
@@ -427,9 +404,7 @@ body {
     }
 }
 
-/* ==========================================================================
-   Navigation
-   ========================================================================== */
+/* Navigation */
 
 .nav {
     display: flex;
@@ -470,9 +445,7 @@ body {
     box-shadow: var(--shadow-sm);
 }
 
-/* ==========================================================================
-   Section Titles
-   ========================================================================== */
+/* Section Titles */
 
 .section-title {
     font-size: 1.5rem;
@@ -490,9 +463,7 @@ body {
     color: var(--text-secondary);
 }
 
-/* ==========================================================================
-   Cards
-   ========================================================================== */
+/* Cards */
 
 .card {
     background: var(--bg-card);
@@ -535,9 +506,7 @@ body {
     padding: 1.5rem;
 }
 
-/* ==========================================================================
-   Stat Cards
-   ========================================================================== */
+/* Stat Cards */
 
 .stat-card {
     background: var(--bg-card);
@@ -589,9 +558,7 @@ body {
     }
 }
 
-/* ==========================================================================
-   Badges
-   ========================================================================== */
+/* Badges */
 
 .badge {
     display: inline-block;
@@ -643,9 +610,7 @@ body {
     }
 }
 
-/* ==========================================================================
-   Status Indicators
-   ========================================================================== */
+/* Status Indicators */
 
 .status-dot {
     display: inline-block;
@@ -655,9 +620,7 @@ body {
     margin-right: 0.5rem;
 }
 
-/* ==========================================================================
-   Content Boxes
-   ========================================================================== */
+/* Content Boxes */
 
 .content-box,
 .content-box-bordered {
@@ -670,9 +633,7 @@ body {
     border: 1px solid var(--border);
 }
 
-/* ==========================================================================
-   Footer
-   ========================================================================== */
+/* Footer */
 
 .site-footer {
     margin-top: 4rem;
@@ -780,9 +741,7 @@ body {
     color: var(--text-faint);
 }
 
-/* ==========================================================================
-   Animations
-   ========================================================================== */
+/* Animations */
 
 @keyframes flash {
     0%,

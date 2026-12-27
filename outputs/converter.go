@@ -21,7 +21,8 @@ type UniversalMetadata struct {
 	SourceType        string     `json:"source_type,omitzero"`
 }
 
-// ConvertStructuredText preserves original timestamps and unformatted fields.
+// ConvertStructuredText uses the formatted title and artist. The song ID, duration and
+// times come from the original metadata.
 func ConvertStructuredText(st *core.StructuredText) *UniversalMetadata {
 	if st == nil {
 		return &UniversalMetadata{UpdatedAt: time.Now()}
@@ -47,7 +48,7 @@ func ConvertStructuredText(st *core.StructuredText) *UniversalMetadata {
 }
 
 // ToTemplateData converts UniversalMetadata to template data for payload mapping.
-// Every key is always present so templates never render "<no value>".
+// Every field is always present, so an empty one does not render "<no value>".
 func (um *UniversalMetadata) ToTemplateData() map[string]any {
 	expiresAt := ""
 	if um.ExpiresAt != nil {

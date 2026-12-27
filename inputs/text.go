@@ -1,5 +1,4 @@
-// Package inputs provides various metadata input sources including static text,
-// URL polling, and dynamic HTTP endpoint inputs for the metadata router.
+// Package inputs provides the metadata sources for the router.
 package inputs
 
 import (

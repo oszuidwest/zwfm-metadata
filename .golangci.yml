@@ -2,15 +2,12 @@ version: "2"
 
 linters:
   enable:
-    # Existing
     - gocritic
     - gocyclo
-    # Doc/Comment
     - godot
     - godoclint
     - dupword
     - misspell
-    # Code quality
     - errorlint
     - gosec
     - modernize
