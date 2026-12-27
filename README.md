@@ -87,7 +87,7 @@ The application reads one JSON configuration file:
 
 ## Inputs
 
-Configure metadata sources in priority order.
+Configure metadata sources. Their order has no effect here, because every output lists its own inputs in priority order.
 
 ### Input Feature Comparison
 
@@ -110,7 +110,8 @@ HTTP API for live updates
   "settings": {
     "secret": "supersecret123",
     "expiration": {
-      "type": "dynamic"
+      "type": "dynamic",
+      "minutes": 5
     }
   }
 }
@@ -128,7 +129,7 @@ Dynamic expiration uses the reported duration at whole-second resolution: a trac
 # Update with all fields (duration enables auto-expiration for type=dynamic)
 curl "http://localhost:9000/input/dynamic?input=radio-live&songID=123&artist=Artist&title=Song&duration=03:45&secret=supersecret123"
 
-# Minimal update (only title required)
+# Minimal update. Without a duration it expires after expiration.minutes, and the log shows an error
 curl "http://localhost:9000/input/dynamic?input=radio-live&title=Song&secret=supersecret123"
 
 # PlayIt Live example (uses {{macros}} and seconds,microseconds format)
@@ -273,8 +274,8 @@ Supports the same formats as the `duration` parameter of the dynamic input, see 
 | `(?i)\\b(jingle\|promo\|advert)\\b` | Any of these words | Skip non-music content |
 | `^$` | Empty string | Clear or skip when field is empty |
 | `.*` | Any content | Always match (use with caution) |
-| `(?i)^station\s*id$` | "Station ID" variations | Skip station identifications |
-| `[\x00-\x1F]` | Control characters | Skip malformed metadata |
+| `(?i)^station\\s*id$` | "Station ID" variations | Skip station identifications |
+| `[\\x00-\\x1F]` | Control characters | Skip malformed metadata |
 
 #### Filter Behavior
 
@@ -282,7 +283,9 @@ Filters run in the configured order, before any formatter, and stop at the first
 
 - When `action: "clear"` triggers, the cleared field becomes empty but processing continues
 - When `action: "clear"` results in both artist and title being empty, no update is sent (outputs keep previous content). This is because empty metadata is not valid.
-- When a filter skips an update, the outputs keep their previous content. The skip itself does not switch to a lower-priority input
+
+**Fallback Behavior:**
+When a filter causes an update to be skipped, the outputs continue displaying their previous content. The system does not automatically fall back to lower-priority inputs-the skip simply prevents the current update from being processed.
 
 #### Examples
 
@@ -328,9 +331,7 @@ Control where formatted metadata is sent.
 | **WebSocket** | Real-time browser/app updates | ✅ (via payloadMapping) | N/A |
 | **Stereo Tool** | Update RDS RadioText and streaming song | ❌ | N/A |
 
-All outputs receive full metadata (artist, title, duration, etc.) via StructuredText. The table shows additional capabilities:
-
-- **Template Support**: Can use Go template functions to transform values (e.g., `{{.title | upper}}`, `{{printf "%.20s" .title}}`)
+All outputs receive full metadata (artist, title, duration, etc.) via StructuredText.
 
 ### Output Configurations
 
@@ -339,13 +340,11 @@ All output types support:
 - `formatters` (optional) - Array of formatter names to apply
 - `settings.delay` and `settings.fallbackDelay` (optional) - Output timing, see [Delays and fallback](#delays-and-fallback)
 
-**Note on Templates**: Template functions (like `{{.title | upper}}`) are only available in outputs with template support (URL, HTTP, WebSocket). Other outputs use the formatted text directly and cannot use template syntax in their configuration.
-
 #### Delays and fallback
 
 Every output has two timings:
 
-- `delay` (optional, default: 0) - How many whole seconds every metadata update waits before it is sent. Use this to line up metadata with the audio latency of the destination (an Icecast stream typically runs 10 to 30 seconds behind the studio).
+- `delay` (optional, default: 0) - How many whole seconds every metadata update waits before it is sent. Use this to line up metadata with the audio latency of the destination (an Icecast stream typically runs 10 to 30 seconds behind the studio). If another item has to be sent during the wait, it replaces the first one and the delay starts again.
 - `fallbackDelay` (optional, default: 0) - Extra whole seconds, on top of `delay`, that the output waits before switching to an input lower in its priority list.
 
 Both values must be zero or greater.
@@ -418,7 +417,7 @@ Writes metadata to the filesystem.
 
 #### URL Output
 
-Sends metadata via HTTP GET or POST requests. Supports both GET requests with URL templates and POST requests with JSON payloads.
+Sends metadata via HTTP GET with URL templates or POST with JSON payloads.
 
 ##### POST Request Example
 ```json
@@ -438,7 +437,7 @@ Sends metadata via HTTP GET or POST requests. Supports both GET requests with UR
         "title": "{{.title | upper}}",
         "artist": "{{.artist | lower}}",
         "text": "{{print .artist \" - \" .title}}",
-        "duration_seconds": "{{.duration}}"
+        "duration": "{{.duration}}"
       },
       "metadata": {
         "has_artist": "{{if .artist}}true{{else}}false{{end}}",
@@ -537,7 +536,7 @@ Serves metadata via GET endpoints with multiple response formats
 ##### Endpoint Configuration
 - `path` (required) - URL path for the endpoint
 - `responseType` (optional) - Response format: `json` (default), `xml`, `plaintext`, or its alias `text`
-- `payloadMapping` (optional) - Custom response structure (see [Custom Payload Mapping](#custom-payload-mapping))
+- `payloadMapping` (optional) - Custom response structure (see [Custom Payload Mapping](#custom-payload-mapping)). An `xml` or `plaintext` endpoint with one text field returns that text without escaping. Any other mapping is returned as JSON
 
 ##### Response Types
 - **JSON**: Standard metadata object with all fields
@@ -650,7 +649,7 @@ The output automatically:
 - Alternates DL_PLUS_ITEM_TOGGLE between 0 and 1 on each update to indicate content changes
 - Preserves accurate positions even after formatters modify the text
 
-Note: ODR-PadEnc automatically re-reads DL files before each transmission.
+Note: ODR-PadEnc automatically re-reads DL files before each transmission. It cuts the encoded text at 128 bytes, which is 128 characters in its default encoding. It leaves the tags as they are, so a tag in a longer text can be wrong or missing.
 
 #### Stereo Tool Output
 
@@ -701,7 +700,7 @@ Updates Stereo Tool's RDS RadioText and streaming song metadata.
 - `{{.songID}}` - Song identifier
 - `{{.title}}` - Song title
 - `{{.artist}}` - Artist name
-- `{{.duration}}` - Song duration
+- `{{.duration}}` - Song duration as it was received, for example `03:45`
 - `{{.updated_at}}` - When the metadata was updated (RFC3339 format)
 - `{{.expires_at}}` - When the metadata expires at the input (RFC3339 format, empty if no expiration). Excludes the output `delay`, see [Delays and fallback](#delays-and-fallback)
 - `{{.type}}` - Output-specific message type: `"metadata_update"` for WebSocket, `"url"` for URL POST, and an empty string for HTTP
@@ -711,20 +710,20 @@ Updates Stereo Tool's RDS RadioText and streaming song metadata.
 #### Available Template Functions
 
 Custom functions:
-- `{{.field | upper}}` - Convert to uppercase
-- `{{.field | lower}}` - Convert to lowercase
-- `{{.field | trim}}` - Remove leading/trailing whitespace
+- `{{.title | upper}}` - Convert to uppercase
+- `{{.title | lower}}` - Convert to lowercase
+- `{{.title | trim}}` - Remove leading/trailing whitespace
 
 Built-in Go template functions (also available):
-- `{{.field | urlquery}}` - URL-encode a value (useful if building URLs in JSON)
-- `{{.field | html}}` - HTML-escape special characters
-- `{{.field | js}}` - JavaScript-escape for safe inclusion in JS strings
-- `{{printf "%.20s" .field}}` - Format with printf (e.g., truncate to 20 chars)
-- `{{print .artist " - " .title}}` - Concatenate multiple values
-- `{{len .field}}` - Get length of a string
+- `{{.title | urlquery}}` - URL-encode a value (useful if building URLs in JSON)
+- `{{.title | html}}` - HTML-escape special characters
+- `{{.title | js}}` - JavaScript-escape for safe inclusion in JS strings
+- `{{printf \"%.20s\" .title}}` - Format with printf (e.g., truncate to 20 chars)
+- `{{print .artist \" - \" .title}}` - Concatenate multiple values
+- `{{len .title}}` - Length in bytes, so `é` counts as 2
 - `{{if .artist}}{{.artist}} - {{end}}{{.title}}` - Conditional inclusion
 - `{{or .artist .title}}` - Use first non-empty value
-- `{{and .artist .title}}` - Check if both values exist
+- `{{and .artist .title}}` - The title if both values are set, otherwise empty
 
 #### Default Payloads
 
@@ -829,7 +828,7 @@ Converts to title case
 Radio Data System formatter (64-character limit)
 ```
 "<b>Very Long Artist Name</b> feat. Someone - Very Long Song Title (Extended Remix Version)"
-→ "Very Long Artist Name - Very Long Song Title"
+→ "Very Long Artist Name feat. Someone - Very Long Song Title"
 ```
 
 Smart processing for RDS compliance:
@@ -850,9 +849,7 @@ Smart processing for RDS compliance:
 
 ### Usage
 
-Formatters run in the order listed, for example `"formatters": ["ucwords", "rds"]`.
-
-**Note:** The order of formatters matters. For example, `["rds", "uppercase"]` first truncates to 64 characters, then converts to uppercase, while `["uppercase", "rds"]` first converts to uppercase, then truncates. Keep `rds` last: `uppercase` after it can create capitals outside the RDS character set, such as `Ŵ`.
+Formatters run in the order listed, for example `"formatters": ["ucwords", "rds"]`. Keep `rds` last: `uppercase` after it can create capitals outside the RDS character set, such as `Ŵ`.
 
 ## Command-line options
 
@@ -867,7 +864,7 @@ Formatters run in the order listed, for example `"formatters": ["ucwords", "rds"
 
 ## Development
 
-Development requires Go 1.27.2 or newer. Install Bun before changing the dashboard assets.
+Development requires the Go version in [`go.mod`](go.mod) or newer. Install Bun before changing the dashboard assets.
 
 ```bash
 go fmt ./...

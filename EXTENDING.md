@@ -11,13 +11,13 @@ The router processes metadata in this order:
 1. An input publishes `core.Metadata` through `core.InputBase`.
 2. The router adds the input prefix and suffix and applies its filters.
 3. For each output, the router selects the highest-priority available input.
-4. The router applies the output's formatter chain.
-5. After the configured delay, the router calls `Output.Send`.
+4. After the configured delay, the router applies the output's formatters. It skips `Output.Send` when both artist and title are empty, or when the last send succeeded with the same text. It can also run the formatters earlier, to check whether any text is left.
 
-The router also handles expiration, fallback delays, and output deduplication. All inputs, outputs, filters, and formatters must be registered before `MetadataRouter.Start` is called. Calling `AddInput` or `AddOutput` after it panics.
+The router also handles expiration and fallback delays. All inputs, outputs, filters, and formatters must be registered before `MetadataRouter.Start` is called. Calling `AddInput` or `AddOutput` after it panics.
 
 ## Shared rules
 
+- Filters and formatters must not depend on earlier calls. They can run more than once for one update, and for several outputs at the same time.
 - Embed `*core.InputBase` in inputs and `*core.OutputBase` in outputs.
 - Embed `core.PassiveComponent` when a component has no background work.
 - Treat metadata as immutable after calling `InputBase.SetMetadata`. `GetMetadata`, subscribers, and `StructuredText.Original` share pointers.
@@ -79,7 +79,7 @@ Wire `Update` to the system that supplies the metadata. Implementing an HTTP han
 
 For an active input, do not embed `PassiveComponent`. Implement `Start`, stop when `ctx.Done()` is closed, and release tickers, clients, and other resources before returning. Pass the supplied context into operations that support cancellation. See [`inputs/url.go`](inputs/url.go) for a polling input.
 
-`SetMetadata(nil)` clears an input. A non-nil value is considered available only when it has a title and has not expired. `SetMetadata` notifies subscribers when the title, artist, song ID, or duration changes; changing timestamps alone does not publish an update.
+`SetMetadata(nil)` clears an input. A non-nil value is considered available only when it has a title and has not expired. `SetMetadata` notifies subscribers when the title, artist, song ID, or duration changes; changing timestamps alone publishes an update only when it makes expired metadata available again.
 
 ### 2. Add configuration when needed
 
@@ -214,7 +214,7 @@ The configuration can then use the output:
 {
   "type": "webhook",
   "name": "website",
-  "inputs": ["radio-live", "fallback"],
+  "inputs": ["radio-live", "default-text"],
   "formatters": ["ucwords"],
   "settings": {
     "delay": 2,
@@ -238,7 +238,7 @@ The web server calls `RegisterRoutes` during startup. Keep configurable patterns
 
 ### Optional universal payload and mapping
 
-Outputs that send structured payloads can start with `outputs.ConvertStructuredText`. It preserves the formatted text, individual fields, original metadata, and input identity:
+Outputs that send structured payloads can start with `outputs.ConvertStructuredText`. It holds the formatted text, the artist and title after formatting, the song ID, duration, and timestamps of the original metadata, and the name and type of the input:
 
 ```go
 metadata := ConvertStructuredText(st)
@@ -358,4 +358,4 @@ Test every action the filter can return. When multiple filters clear fields, the
 
 Run the Go checks listed under [Development](README.md#development) before committing.
 
-For a manual smoke test, run `go build`, copy `config-example.json`, add the component, start the binary with `./zwfm-metadata -config test-config.json`, and inspect the dashboard at <http://localhost:9000>.
+For a manual smoke test, run `go build`, copy `config-example.json` to `test-config.json`, add the component, start the binary with `./zwfm-metadata -config test-config.json`, and inspect the dashboard at <http://localhost:9000>.

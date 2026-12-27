@@ -2,7 +2,7 @@
 
 Version 3 changes dynamic expiration, output timing, dashboard data, and several Go APIs used by custom components. This guide assumes an upgrade from v2.6.5. For older installations, also read the intervening [release notes](https://github.com/oszuidwest/zwfm-metadata/releases).
 
-If you only run the binary with JSON configuration, the sections before [Go API changes](#go-api-changes) are sufficient. If you maintain custom Go code, complete that section too.
+If you only run the binary with JSON configuration, skip [Go API changes](#go-api-changes), but do follow [Test the upgrade](#test-the-upgrade). If you maintain custom Go code, complete every section.
 
 ## Dynamic expiration
 
@@ -11,20 +11,19 @@ Remove `roundUpMinutes` from dynamic inputs:
 ```json
 {
   "expiration": {
-    "type": "dynamic"
+    "type": "dynamic",
+    "minutes": 5
   }
 }
 ```
 
-In v2, a missing or enabled `roundUpMinutes` rounded a track's duration up to the next full minute. In v3, a track expires at its reported duration. Inputs that already set `roundUpMinutes` to `false` keep the same behavior.
+In v2, a missing or enabled `roundUpMinutes` rounded a track's duration up to the next full minute. In v3, a track expires at its reported duration, rounded to whole seconds, as v2 did with `roundUpMinutes` set to `false`.
 
-The old setting must be removed. V3 rejects unknown component settings during startup, so leaving `roundUpMinutes` in the JSON file prevents the dynamic input from being created. `expiration.minutes` still provides a fallback when the duration is missing, zero, or invalid. With no positive fallback, the update expires immediately.
+When the duration is missing, invalid or rounds to zero, v3 uses `expiration.minutes`. If that is missing or zero, the update expires immediately. In v2 a duration of zero always expired immediately, so items that are sent with duration `0`, such as jingles, can now stay visible for `expiration.minutes`.
 
 ## Output delays
 
 `delay` still applies to every update. The new `fallbackDelay` (default `0`) is added when an output moves to an input lower in its priority list, see [Delays and fallback](README.md#delays-and-fallback). The first update after startup and moves to a higher-priority input use only `delay`.
-
-Outputs with little or no normal delay generally need a `fallbackDelay` of 15 to 30 seconds to hide short gaps.
 
 ## Configuration validation
 
@@ -32,12 +31,16 @@ V3 centralizes more validation at startup and rejects invalid or ambiguous setti
 
 - unknown component setting keys, including the removed `roundUpMinutes` setting;
 - unknown dynamic `expiration.type` values;
+- an `expiration.minutes` that is negative or too large;
+- a URL without a host;
 - an output `delay` or `fallbackDelay` below zero;
 - missing, duplicate, or unknown inputs on an output;
 - unknown HTTP `responseType` values; and
 - invalid payload templates.
 
 An HTTP endpoint that used `"responseType": "custom"` with a payload mapping must use `"responseType": "json"` in v3. The payload mapping itself is unchanged.
+
+Polled URLs, `-healthcheck` and updates to Icecast and Stereo Tool no longer follow redirects, so configure the final address. A polled URL and `-healthcheck` now need a 2xx answer, and a polled answer can be at most 1 MiB.
 
 These checks do not replace validation of every external service or application-specific value. Start the new binary with the production configuration before switching traffic.
 
@@ -55,6 +58,7 @@ The dashboard WebSocket payload no longer includes the redundant top-level `acti
 
 - Count outputs with a non-empty `currentInput` to replace `activeFlows`.
 - Test `status == "available"` to replace an input's `available` property.
+- Expect `null` instead of an empty list in `filters` for an input without filters.
 
 A client that received nothing for 10 seconds now gets `{"type":"heartbeat"}`. Custom clients should ignore that message, or use it to detect a dead connection.
 
@@ -136,7 +140,9 @@ Handle these errors during startup. They report invalid expiration types, respon
 
 `outputs.TemplateFuncs` is no longer exported. Payload mapping supports `lower`, `upper`, and `trim`; custom templates should define their own `template.FuncMap`.
 
-`utils.Do` was removed. Use `utils.DoOK` when only a successful response matters; it closes the body and returns non-2xx responses as errors. Use `utils.Get` when the caller needs to inspect a GET response, and close its body.
+`utils.Do` was removed. Use `utils.DoOK` when only a successful response matters; it closes the body and returns non-2xx responses as errors. Use `utils.Get` when the caller needs to inspect a GET response, and close its body. `utils.Get` no longer follows redirects.
+
+`WebSocketHub.SetOnDisconnect` was removed in v3.2.2.
 
 ### Shared metadata
 
@@ -155,4 +161,4 @@ Keep a copy of the v2 configuration and binary until v3 has run successfully. Th
 3. Confirm the dashboard shows the expected inputs, outputs, delays, and current input selection.
 4. Check that a normal update arrives after `delay` and a fallback after `delay + fallbackDelay`. The expiration check runs once per second, so a fallback can be almost one second later.
 5. While a fallback is waiting, send another update from the current input and confirm that the fallback is cancelled.
-6. For Stereo Tool, send `BLØF / Test & More + 100%?` and inspect both Current RadioText and the stored Song value.
+6. For Stereo Tool, send `BLØF / Rock & Roll + 100%?` and inspect Current RadioText and the stored Song value. The generic plugin build has no Song field. Current RadioText shows raw RDS bytes, so `Ø` appears there as `�` while the signal is correct.
