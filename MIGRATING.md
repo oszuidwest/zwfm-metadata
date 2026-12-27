@@ -29,7 +29,7 @@ When the duration is missing, invalid or rounds to zero, v3 uses `expiration.min
 
 V3 centralizes more validation at startup and rejects invalid or ambiguous settings instead of deferring failures until an update is processed. Check for:
 
-- unknown component setting keys, including the removed `roundUpMinutes` setting;
+- unknown keys anywhere in the file, including the removed `roundUpMinutes` setting and your own keys such as `_comment` outside `payloadMapping`;
 - unknown dynamic `expiration.type` values;
 - an `expiration.minutes` that is negative or too large;
 - a URL without a host;
