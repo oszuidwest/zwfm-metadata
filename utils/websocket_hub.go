@@ -13,8 +13,6 @@ import (
 	"github.com/coder/websocket"
 )
 
-const defaultSendBufferSize = 256
-
 type hubClient struct {
 	conn       *websocket.Conn
 	remoteAddr string
@@ -45,7 +43,7 @@ func NewWebSocketHub(name string) *WebSocketHub {
 		pingInterval:   30 * time.Second,
 		pongWait:       60 * time.Second,
 		writeTimeout:   10 * time.Second,
-		sendBufferSize: defaultSendBufferSize,
+		sendBufferSize: 256,
 	}
 }
 

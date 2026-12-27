@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"time"
@@ -13,10 +12,6 @@ import (
 const healthcheckTimeout = 3 * time.Second
 
 func runHealthcheck(ctx context.Context, targetURL string) error {
-	if targetURL == "" {
-		return errors.New("healthcheck URL is required")
-	}
-
 	reqCtx, cancel := context.WithTimeout(ctx, healthcheckTimeout)
 	defer cancel()
 

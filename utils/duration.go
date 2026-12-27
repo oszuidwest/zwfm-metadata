@@ -34,10 +34,7 @@ func ParseDurationToSeconds(duration string) (int, bool) {
 	total := 0
 	for i, part := range parts {
 		n, err := strconv.Atoi(part)
-		if err != nil || n < 0 || (i > 0 && n >= 60) {
-			return 0, false
-		}
-		if total > (math.MaxInt-n)/60 {
+		if err != nil || n < 0 || (i > 0 && n >= 60) || total > (math.MaxInt-n)/60 {
 			return 0, false
 		}
 		total = total*60 + n

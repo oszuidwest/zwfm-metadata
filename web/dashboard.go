@@ -23,7 +23,6 @@ func dashboardHTML(stationName, brandColor, version, buildYear string) string {
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <meta name="apple-mobile-web-app-title" content="` + stationName + ` Metadata">
     <link rel="icon" href="/favicon.ico" sizes="32x32">
-    <link rel="icon" href="/favicon.ico" sizes="32x32" media="(prefers-color-scheme: light)">
     <link rel="icon" href="/favicon-dark.ico" sizes="32x32" media="(prefers-color-scheme: dark)">
     <link rel="icon" href="/icon.svg" type="image/svg+xml" media="(prefers-color-scheme: light)">
     <link rel="icon" href="/icon-dark.svg" type="image/svg+xml" media="(prefers-color-scheme: dark)">
@@ -38,7 +37,7 @@ func dashboardHTML(stationName, brandColor, version, buildYear string) string {
 </head>
 <body>
     <div class="container">
-        <header class="site-header mb-10" role="banner">
+        <header class="site-header mb-10">
             <div class="header-content">
                 <div class="header-brand">
                     <picture>
@@ -58,7 +57,7 @@ func dashboardHTML(stationName, brandColor, version, buildYear string) string {
             </div>
         </header>
 
-        <main role="main">
+        <main>
             <section id="overview" class="mb-10">
                 <h2 class="section-title">Overview</h2>
                 <div id="stats" class="grid-stats">
@@ -96,7 +95,7 @@ func dashboardHTML(stationName, brandColor, version, buildYear string) string {
             </section>
         </main>
 
-        <footer class="site-footer" role="contentinfo">
+        <footer class="site-footer">
             <div class="footer-content">
                 <div class="grid-footer">
                     <div class="footer-brand">

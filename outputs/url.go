@@ -47,7 +47,7 @@ func NewURLOutput(name string, settings config.URLOutputConfig) (*URLOutput, err
 	}
 
 	var pathTmpl, queryTmpl *template.Template
-	if isTemplate(settings.URL) {
+	if strings.Contains(settings.URL, "{{") {
 		path, query, hasQuery := strings.Cut(settings.URL, "?")
 		pathTmpl, err = parseURLTemplate("url path", path, url.PathEscape)
 		if err != nil {

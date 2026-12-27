@@ -60,19 +60,14 @@ func (p *PatternFilter) Decide(st *core.StructuredText) core.FilterAction {
 	artistMatched := p.field != FieldTitle && p.pattern.MatchString(st.Artist)
 	titleMatched := p.field != FieldArtist && p.pattern.MatchString(st.Title)
 
-	if !artistMatched && !titleMatched {
+	switch {
+	case !artistMatched && !titleMatched:
 		return core.FilterPass
-	}
-
-	if p.action == ActionSkip {
+	case p.action == ActionSkip, artistMatched && titleMatched:
 		return core.FilterReject
-	}
-
-	if artistMatched && titleMatched {
-		return core.FilterReject
-	}
-	if artistMatched {
+	case artistMatched:
 		return core.FilterClearArtist
+	default:
+		return core.FilterClearTitle
 	}
-	return core.FilterClearTitle
 }

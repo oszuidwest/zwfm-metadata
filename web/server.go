@@ -106,9 +106,6 @@ func (s *Server) Start(ctx context.Context) error {
 
 	select {
 	case err := <-serveErr:
-		if errors.Is(err, http.ErrServerClosed) {
-			return nil
-		}
 		return err
 	case <-ctx.Done():
 		slog.Info("Shutting down web server")
@@ -117,6 +114,7 @@ func (s *Server) Start(ctx context.Context) error {
 		if err := server.Shutdown(shutdownCtx); err != nil {
 			return err
 		}
+		// Shutdown can finish before Serve knows the listener. Serve then closes it.
 		if err := <-serveErr; !errors.Is(err, http.ErrServerClosed) {
 			return err
 		}
@@ -165,9 +163,7 @@ func (s *Server) dynamicInputHandler(w http.ResponseWriter, req *http.Request) {
 	}
 
 	w.Header().Set("Content-Type", "text/plain")
-	if _, err := w.Write([]byte("OK")); err != nil {
-		slog.Warn("Failed to write HTTP response", "error", err)
-	}
+	w.Write([]byte("OK")) //nolint:errcheck,gosec // The client may have left already
 }
 
 // serveAsset lets browsers keep a copy but check it on every visit. ServeContent answers

@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -31,9 +30,6 @@ type URLInput struct {
 
 // NewURLInput creates a URLInput with the given name and settings.
 func NewURLInput(name string, settings *config.URLInputConfig) (*URLInput, error) {
-	if settings == nil {
-		return nil, errors.New("settings are required")
-	}
 	if err := utils.ValidateHTTPURL(settings.URL); err != nil {
 		return nil, err
 	}
