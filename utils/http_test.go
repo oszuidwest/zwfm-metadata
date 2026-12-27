@@ -67,11 +67,17 @@ func TestGetDoesNotFollowRedirects(t *testing.T) {
 	}
 }
 
+func TestValidateHTTPURLRefusesOtherSchemes(t *testing.T) {
+	if err := ValidateHTTPURL("ftp://example.com/now.txt"); err == nil {
+		t.Fatal("ValidateHTTPURL() error = nil, want an error for an ftp URL")
+	}
+}
+
 func TestGetReplacesDeadHTTP2Connection(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		server := httptest.NewTestServer(t, http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-			if r.ProtoMajor != 2 {
-				t.Errorf("protocol = %s, want HTTP/2", r.Proto)
+			if r.ProtoMajor != 2 || r.UserAgent() != UserAgent() {
+				t.Errorf("request = %s from %q, want HTTP/2 from %q", r.Proto, r.UserAgent(), UserAgent())
 			}
 		}))
 		server.EnableHTTP2 = true

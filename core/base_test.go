@@ -2,7 +2,7 @@ package core
 
 import (
 	"bytes"
-	"log/slog"
+	"log"
 	"strings"
 	"testing"
 	"time"
@@ -10,14 +10,14 @@ import (
 
 func TestInputBaseLogsDroppedSubscriberUpdate(t *testing.T) {
 	var logs bytes.Buffer
-	defer slog.SetDefault(slog.Default())
-	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	defer log.SetOutput(log.Writer())
+	log.SetOutput(&logs)
 
 	input := NewInputBase("input")
 	updates := make(chan *Metadata, 1)
 	input.Subscribe(updates)
-	input.SetMetadata(&Metadata{Title: "first"})
-	input.SetMetadata(&Metadata{Title: "dropped"})
+	input.SetMetadata(&Metadata{Title: "Song", SongID: "1"})
+	input.SetMetadata(&Metadata{Title: "Song", SongID: "2"}) // a new song ID alone is a change too
 
 	logOutput := logs.String()
 	if !strings.Contains(logOutput, "Subscriber channel full, dropping metadata update") {

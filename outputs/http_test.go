@@ -34,7 +34,9 @@ func TestHTTPOutputEndpoints(t *testing.T) {
 		t.Fatalf("before Send: status %d, headers %v", before.StatusCode, before.Header)
 	}
 
-	metadata := &core.Metadata{Artist: "Artist", Title: "Title", UpdatedAt: time.Date(2026, 9, 11, 12, 0, 0, 0, time.UTC)}
+	updatedAt := time.Date(2026, 9, 11, 12, 0, 0, 0, time.UTC)
+	metadata := &core.Metadata{SongID: "7", Artist: "Artist", Title: "R&b", Duration: "180", UpdatedAt: updatedAt}
+	metadata.ExpiresAt = new(updatedAt.Add(time.Hour))
 	if err := output.Send(core.NewStructuredText(metadata)); err != nil {
 		t.Fatal(err)
 	}
@@ -44,12 +46,13 @@ func TestHTTPOutputEndpoints(t *testing.T) {
 		contentType string
 		body        string
 	}{
-		{path: "/metadata.json", contentType: "application/json", body: `"title":"Title"`},
-		{path: "/metadata.xml", contentType: "application/xml", body: "<title>Title</title>"},
-		{path: "/metadata.txt", contentType: "text/plain; charset=utf-8", body: "Artist - Title"},
-		{path: "/single", contentType: "application/json", body: `{"track":"Title"}`},
-		{path: "/single.txt", contentType: "text/plain; charset=utf-8", body: "TITLE"},
-		{path: "/mapped", contentType: "application/json", body: `"track":"Title"`},
+		{path: "/metadata.json", contentType: "application/json", body: `"songID":"7","title":"R\u0026b","artist":"Artist","duration":"180",` +
+			`"updated_at":"2026-09-11T12:00:00Z","expires_at":"2026-09-11T13:00:00Z"`},
+		{path: "/metadata.xml", contentType: "application/xml", body: "<title>R&amp;b</title>"},
+		{path: "/metadata.txt", contentType: "text/plain; charset=utf-8", body: "Artist - R&b"},
+		{path: "/single", contentType: "application/json", body: `{"track":"R\u0026b"}`},
+		{path: "/single.txt", contentType: "text/plain; charset=utf-8", body: "R&B"},
+		{path: "/mapped", contentType: "application/json", body: `"track":"R\u0026b"`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.path, func(t *testing.T) {

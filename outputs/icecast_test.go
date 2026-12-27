@@ -12,6 +12,7 @@ import (
 )
 
 func TestIcecastOutputChecksResponseMessage(t *testing.T) {
+	const wantQuery = "charset=UTF-8&mode=updinfo&mount=%2Flive&song=Artist+-+Title"
 	tests := []struct {
 		message string
 		wantErr bool
@@ -22,8 +23,9 @@ func TestIcecastOutputChecksResponseMessage(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.message, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if song := r.URL.Query().Get("song"); song != "Artist - Title" {
-					t.Errorf("song = %q, want %q", song, "Artist - Title")
+				user, password, _ := r.BasicAuth()
+				if r.URL.RawQuery != wantQuery || user != "source" || password != "hackme" {
+					t.Errorf("request = %s as %s:%s, want %s as source:hackme", r.URL.RawQuery, user, password, wantQuery)
 				}
 				_, _ = w.Write([]byte("<?xml version=\"1.0\"?>\n<iceresponse><message>" + tt.message + "</message><return>1</return></iceresponse>\n"))
 			}))
@@ -62,5 +64,7 @@ func TestIcecastOutputDoesNotFollowRedirects(t *testing.T) {
 
 func newTestIcecastOutput(server *httptest.Server, useTLS bool) *IcecastOutput {
 	addr := server.Listener.Addr().(*net.TCPAddr)
-	return NewIcecastOutput("test", config.IcecastOutputConfig{Server: addr.IP.String(), Port: addr.Port, Mountpoint: "/live", TLS: useTLS})
+	return NewIcecastOutput("test", config.IcecastOutputConfig{
+		Server: addr.IP.String(), Port: addr.Port, Username: "source", Password: "hackme", Mountpoint: "/live", TLS: useTLS,
+	})
 }
