@@ -13,6 +13,9 @@ import (
 
 const maxRDSLength = 64
 
+// maxRDSAffix leaves 16 characters for the song, including the separator.
+const maxRDSAffix = 48
+
 // rdsCharset holds the non-ASCII characters of the basic RDS character set (IEC 62106-4
 // Table 4) that Stereo Tool 11.06 puts on air with the code from that table, measured
 // on its composite output. One row per table column. Other characters are transliterated.
@@ -26,11 +29,11 @@ const rdsCharset = "áàéèíìóòúùÑÇŞßĲ" +
 	"ãåæœŵýõøþŋŕćśźŧ"
 
 var (
-	parenRegex   = regexp.MustCompile(`\s*\([^)]*\)`)
-	bracketRegex = regexp.MustCompile(`\s*\[[^\]]*\]`)
-	featRegex    = regexp.MustCompile(`(?i)\s+(feat\.?|ft\.?|featuring|with)\s+.+$`)
-	ampFeatRegex = regexp.MustCompile(`(?i)\s+&\s+.+$`)
-	remixRegex   = regexp.MustCompile(`(?i)\s*[-–]\s*.*(Remix|Mix|Edit|Version|Instrumental|Acoustic|Live|Remaster|Radio).*$`)
+	// bracketRegex matches [...] and (...), the latter with one nested level.
+	bracketRegex = regexp.MustCompile(`\s*(\(([^()]|\([^()]*\))*\)|\[[^\]]*\])`)
+	featRegex    = regexp.MustCompile(`(?i) (feat\.?|ft\.?|featuring) .+$`)
+	withRegex    = regexp.MustCompile(`(?i) (&|with) .+$`)
+	remixRegex   = regexp.MustCompile(`(?i) - .*\b(Remix|Mix|Edit|Version|Instrumental|Acoustic|Live|Remaster|Radio)(ed|es)?\b.*$`)
 )
 
 // multiCharMappings maps Unicode characters that expand to multiple ASCII characters.
@@ -78,31 +81,41 @@ func (r *RDSFormatter) Format(st *core.StructuredText) {
 	st.Prefix = cleanAffix(st.Prefix)
 	st.Suffix = cleanAffix(st.Suffix)
 
+	if utf8.RuneCountInString(st.Prefix+st.Suffix) > maxRDSAffix && st.Len() > maxRDSLength {
+		st.Prefix, st.Suffix = "", ""
+	}
+	if st.Len() <= maxRDSLength {
+		return
+	}
+
+	// URL and text inputs deliver "Artist - Title" in one field.
+	if artist, title, found := strings.Cut(st.Title, st.Separator); found && st.Artist == "" {
+		st.Artist, st.Title = artist, title
+	}
+
 	steps := []struct {
 		field *string
 		re    *regexp.Regexp
 	}{
-		{&st.Title, parenRegex},
-		{&st.Artist, parenRegex},
 		{&st.Title, bracketRegex},
 		{&st.Artist, bracketRegex},
 		{&st.Artist, featRegex},
-		{&st.Artist, ampFeatRegex},
+		{&st.Artist, withRegex},
 		{&st.Title, featRegex},
-		{&st.Title, ampFeatRegex},
 		{&st.Title, remixRegex},
 	}
 
 	for _, step := range steps {
+		// A step never empties a field, such as the title "[Song] (Live)".
+		if short := strings.TrimSpace(step.re.ReplaceAllString(*step.field, "")); short != "" {
+			*step.field = short
+		}
 		if st.Len() <= maxRDSLength {
 			return
 		}
-		*step.field = strings.TrimSpace(step.re.ReplaceAllString(*step.field, ""))
 	}
 
-	if st.Len() > maxRDSLength {
-		smartTruncate(st)
-	}
+	smartTruncate(st)
 }
 
 // cleanField converts text to the RDS character set with normalized spacing.
@@ -134,18 +147,8 @@ func smartTruncate(st *core.StructuredText) {
 	}
 
 	available := maxRDSLength - overhead
-	if available <= 0 {
-		st.Artist = ""
-		st.Title = ""
-		return
-	}
-
 	artistLen := utf8.RuneCountInString(st.Artist)
 	titleLen := utf8.RuneCountInString(st.Title)
-
-	if artistLen+titleLen <= available {
-		return
-	}
 
 	const minTitleLen = 10
 	const ellipsis = "..."
