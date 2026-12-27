@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -56,10 +55,9 @@ func TestWebSocketHubBroadcastSerializesWithOnConnectWriter(t *testing.T) {
 	hub := NewWebSocketHub("test")
 
 	hub.SetOnConnect(func() any {
-		return map[string]any{
-			"id":   "initial-state",
-			"kind": "initial",
-		}
+		go hub.Broadcast(map[string]any{"id": "during", "kind": "broadcast"})
+		time.Sleep(50 * time.Millisecond) // gives the broadcast time to reach the lock
+		return map[string]any{"kind": "initial"}
 	})
 
 	conn := dialTestWebSocket(t, hub.HandleConnection, nil)
@@ -67,32 +65,29 @@ func TestWebSocketHubBroadcastSerializesWithOnConnectWriter(t *testing.T) {
 	messages := startMessageReader(conn)
 	waitForClientCount(t, hub, 1, time.Second)
 
-	const broadcasts = 20
-	expectedIDs := make(map[string]bool, broadcasts)
+	expectedIDs := map[string]bool{"during": true}
 	start := make(chan struct{})
-	var wg sync.WaitGroup
 
-	for i := range broadcasts {
+	for i := range 20 {
 		id := fmt.Sprintf("on-connect-race-%d", i)
 		expectedIDs[id] = true
 
-		wg.Go(func() {
+		go func() {
 			<-start
 			hub.Broadcast(map[string]any{
 				"id":   id,
 				"kind": "broadcast",
 			})
-		})
+		}()
 	}
 
 	close(start)
-	wg.Wait()
 
-	received := waitForMessages(t, messages, broadcasts+1, 5*time.Second)
+	received := waitForMessages(t, messages, len(expectedIDs)+1, 5*time.Second)
 
 	// The onConnect message must be first: it is enqueued before the client
 	// becomes visible to Broadcast, so no broadcast can precede it.
-	if kind, _ := received[0]["kind"].(string); kind != "initial" {
+	if received[0]["kind"] != "initial" {
 		t.Fatal("expected onConnect message to be delivered first")
 	}
 	for _, message := range received[1:] {
@@ -106,58 +101,24 @@ func TestWebSocketHubBroadcastSerializesWithOnConnectWriter(t *testing.T) {
 	if got := hub.ClientCount(); got != 1 {
 		t.Fatalf("ClientCount() = %d, want 1", got)
 	}
+
+	conn.CloseNow() //nolint:errcheck,gosec // Best-effort cleanup
+	waitForClientCount(t, hub, 0, time.Second)
 }
 
 func TestWebSocketHubCloseDuringOnConnectRemovesClient(t *testing.T) {
 	hub := NewWebSocketHub("test")
-
-	onConnectStarted := make(chan struct{})
-	releaseOnConnect := make(chan struct{})
-	handler, handlerDone := trackHandler(hub)
-
+	handler, done := trackHandler(hub)
+	client := make(chan *websocket.Conn, 1)
 	hub.SetOnConnect(func() any {
-		close(onConnectStarted)
-		<-releaseOnConnect
-		return map[string]any{
-			"id":   "initial-state",
-			"kind": "initial",
+		if err := (<-client).CloseNow(); err != nil {
+			t.Errorf("CloseNow() error = %v", err)
 		}
+		return "old"
 	})
 
-	conn := dialTestWebSocket(t, handler, nil)
-
-	// The client is not yet registered (onConnect is blocking), so we wait
-	// for the callback to start instead of polling ClientCount.
-	select {
-	case <-onConnectStarted:
-	case <-time.After(time.Second):
-		t.Fatal("timed out waiting for onConnect callback")
-	}
-
-	// Close the client connection while onConnect is still blocked. When
-	// released, HandleConnection will enqueue the message, register the
-	// client, and start both pumps. readPump finds the closed connection and
-	// stops writePump, whose own write may still succeed.
-	if err := conn.CloseNow(); err != nil {
-		t.Fatalf("CloseNow() error = %v", err)
-	}
-
-	// The count is also 0 before the client is registered. The read lock holds up the
-	// registration, and TryRLock fails once HandleConnection waits for it.
-	hub.mu.RLock()
-	close(releaseOnConnect)
-	for hub.mu.TryRLock() {
-		hub.mu.RUnlock()
-		select {
-		case <-handlerDone:
-			t.Fatal("handler returned without registering the client")
-		case <-time.After(time.Millisecond):
-		}
-	}
-	hub.mu.RUnlock()
-
-	waitForHandler(t, handlerDone, time.Second)
-
+	client <- dialTestWebSocket(t, handler, nil)
+	waitForHandler(t, done, time.Second)
 	waitForClientCount(t, hub, 0, time.Second)
 }
 

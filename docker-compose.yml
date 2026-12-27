@@ -7,6 +7,7 @@ services:
     volumes:
       - /opt/metadata/config.json:/app/config.json:ro
       - /etc/localtime:/etc/localtime:ro
+      # For file and DL Plus outputs: write to /app/output/... User 1000 needs write access to the host directory.
       - /opt/metadata/output:/app/output
 
     ports:

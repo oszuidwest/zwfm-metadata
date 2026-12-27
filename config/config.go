@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+
+	"zwfm-metadata/utils"
 )
 
 // Config holds application settings including web server port, inputs, and outputs.
@@ -130,9 +132,9 @@ func LoadConfig(filename string) (*Config, error) {
 		return nil, fmt.Errorf("failed to read config file: %w", err)
 	}
 
-	var config Config
-	if err := json.Unmarshal(data, &config); err != nil {
-		return nil, fmt.Errorf("failed to decode config: %w", err)
+	config, err := utils.ParseJSONSettings[Config](data)
+	if err != nil {
+		return nil, err
 	}
 
 	config.WebServerPort = cmp.Or(config.WebServerPort, 9000)

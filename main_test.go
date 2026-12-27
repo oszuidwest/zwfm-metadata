@@ -2,6 +2,9 @@ package main
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"zwfm-metadata/config"
@@ -95,5 +98,15 @@ func TestExampleConfigComponents(t *testing.T) {
 		if err := setupOutput(router, &appConfig.Outputs[i]); err != nil {
 			t.Fatalf("setup output %q: %v", appConfig.Outputs[i].Name, err)
 		}
+	}
+}
+
+func TestLoadConfigRefusesUnknownKeys(t *testing.T) {
+	filename := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(filename, []byte(`{"inputs": [{"filters": [{"patern": "jingle"}]}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := config.LoadConfig(filename); err == nil || !strings.Contains(err.Error(), `unknown field "patern"`) {
+		t.Errorf("LoadConfig() error = %v, want the unknown key", err)
 	}
 }
