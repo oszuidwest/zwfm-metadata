@@ -33,8 +33,6 @@
     {
       "type": "dynamic",
       "name": "radio-automation",
-      "prefix": "",
-      "suffix": "",
       "filters": [
         {
           "type": "pattern",
@@ -85,21 +83,6 @@
         "username": "source",
         "password": "hackme",
         "mountpoint": "/stream"
-      }
-    },
-    {
-      "type": "icecast",
-      "name": "secondary-stream",
-      "inputs": ["radio-live", "default-text"],
-      "formatters": ["rds", "uppercase"],
-      "settings": {
-        "delay": 2,
-        "fallbackDelay": 20,
-        "server": "localhost",
-        "port": 8000,
-        "username": "source",
-        "password": "hackme",
-        "mountpoint": "/stream2"
       }
     },
     {
@@ -170,7 +153,6 @@
       "type": "dlplus",
       "name": "dlplus-output",
       "inputs": ["radio-live", "nowplaying-api", "default-text"],
-      "formatters": [],
       "settings": {
         "delay": 0,
         "fallbackDelay": 20,
