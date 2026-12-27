@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"strconv"
 	"strings"
 	"time"
 
@@ -97,17 +98,15 @@ func (u *URLInput) poll(ctx context.Context) {
 		return
 	}
 
-	metadata := &core.Metadata{
-		Title:     string(body),
-		UpdatedAt: time.Now(),
-	}
-
-	if u.settings.JSONParsing && u.settings.JSONKey != "" {
+	metadata := &core.Metadata{UpdatedAt: time.Now()}
+	if u.settings.JSONParsing {
 		var ok bool
 		metadata.Title, metadata.ExpiresAt, ok = u.parseJSON(body)
 		if !ok {
 			return
 		}
+	} else {
+		metadata.Title = strings.TrimSpace(string(body))
 	}
 
 	u.SetMetadata(metadata)
@@ -121,25 +120,19 @@ func (u *URLInput) parseJSON(body []byte) (title string, expiresAt *time.Time, o
 		return "", nil, false
 	}
 
-	titleVal, found := extractJSONValue(data, u.settings.JSONKey)
+	title, found := extractJSONText(data, u.settings.JSONKey)
 	if !found {
-		slog.Error("Cannot navigate JSON path", "input", u.GetName(), "path", u.settings.JSONKey)
+		slog.Error("No text at JSON path", "input", u.GetName(), "path", u.settings.JSONKey)
 		return "", nil, false
 	}
-	title = fmt.Sprint(titleVal)
 
 	if u.settings.ExpiryKey == "" {
 		return title, nil, true
 	}
 
-	expVal, found := extractJSONValue(data, u.settings.ExpiryKey)
+	expStr, found := extractJSONText(data, u.settings.ExpiryKey)
 	if !found {
-		slog.Error("Cannot navigate expiry JSON path", "input", u.GetName(), "path", u.settings.ExpiryKey)
-		return title, nil, true
-	}
-	expStr, isString := expVal.(string)
-	if !isString {
-		slog.Error("Expiry value is not a string", "input", u.GetName(), "value", expVal)
+		slog.Error("No text at expiry JSON path", "input", u.GetName(), "path", u.settings.ExpiryKey)
 		return title, nil, true
 	}
 
@@ -151,17 +144,21 @@ func (u *URLInput) parseJSON(body []byte) (title string, expiresAt *time.Time, o
 	return title, &t, true
 }
 
-func extractJSONValue(data any, keyPath string) (any, bool) {
-	current := data
+// extractJSONText returns the text or number at keyPath, or no text for null.
+func extractJSONText(data any, keyPath string) (text string, ok bool) {
 	for key := range strings.SplitSeq(keyPath, ".") {
-		m, ok := current.(map[string]any)
-		if !ok {
-			return nil, false
-		}
-		current, ok = m[key]
-		if !ok {
-			return nil, false
+		object, _ := data.(map[string]any)
+		if data, ok = object[key]; !ok {
+			return "", false
 		}
 	}
-	return current, true
+	switch v := data.(type) {
+	case nil:
+		return "", true
+	case string:
+		return strings.TrimSpace(v), true
+	case float64:
+		return strconv.FormatFloat(v, 'f', -1, 64), true
+	}
+	return "", false
 }
