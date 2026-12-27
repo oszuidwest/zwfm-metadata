@@ -1,70 +1,38 @@
 package main
 
 import (
-	"context"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 )
 
 func TestRunHealthcheck(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name    string
-		status  int
-		wantErr bool
-	}{
-		{
-			name:   "healthy status",
-			status: http.StatusOK,
-		},
-		{
-			name:   "other success status",
-			status: http.StatusNoContent,
-		},
-		{
-			name:    "switching protocols status",
-			status:  http.StatusSwitchingProtocols,
-			wantErr: true,
-		},
-		{
-			name:    "redirect status",
-			status:  http.StatusMultipleChoices,
-			wantErr: true,
-		},
-		{
-			name:    "unhealthy status",
-			status:  http.StatusServiceUnavailable,
-			wantErr: true,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-
+	for status, wantErr := range map[int]bool{
+		http.StatusOK:                 false,
+		http.StatusNoContent:          false,
+		http.StatusSwitchingProtocols: true,
+		http.StatusMultipleChoices:    true,
+		http.StatusServiceUnavailable: true,
+	} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				w.WriteHeader(tt.status)
+				w.WriteHeader(status)
 			}))
 			t.Cleanup(server.Close)
 
-			err := runHealthcheck(context.Background(), server.URL)
-			if (err != nil) != tt.wantErr {
-				t.Fatalf("runHealthcheck() error = %v, wantErr %v", err, tt.wantErr)
+			err := runHealthcheck(t.Context(), server.URL)
+			if (err != nil) != wantErr {
+				t.Fatalf("runHealthcheck() error = %v, wantErr %v", err, wantErr)
 			}
 		})
 	}
 }
 
 func TestRunHealthcheckUnreachableServer(t *testing.T) {
-	t.Parallel()
-
 	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
-	url := server.URL
 	server.Close()
 
-	if err := runHealthcheck(context.Background(), url); err == nil {
+	if err := runHealthcheck(t.Context(), server.URL); err == nil {
 		t.Fatal("runHealthcheck() error = nil, want error for unreachable server")
 	}
 }

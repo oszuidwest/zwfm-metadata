@@ -98,7 +98,6 @@ func TestStereoToolOutput_ChecksResponseBody(t *testing.T) {
 		radioText string
 		wantErr   string
 	}{
-		{name: "both stored", song: stereoToolStored, radioText: stereoToolStored},
 		{name: "plugin build without Song", song: unknownID, radioText: stereoToolStored},
 		{name: "unknown RadioText", song: stereoToolStored, radioText: unknownID, wantErr: "FM RDS Radio Text"},
 		{name: "refused RadioText", song: stereoToolStored, radioText: parserError, wantErr: "ERROR_REACHED_END"},

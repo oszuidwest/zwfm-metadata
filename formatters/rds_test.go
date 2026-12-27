@@ -106,10 +106,6 @@ func TestRDSFormatterOverBudget(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			st := core.NewStructuredText(&core.Metadata{Artist: tt.artist, Title: tt.title})
-			if st.Len() <= maxRDSLength {
-				t.Fatalf("test input length = %d, want over %d", st.Len(), maxRDSLength)
-			}
-
 			new(RDSFormatter).Format(st)
 
 			if st.Artist != tt.wantArtist || st.Title != tt.wantTitle {

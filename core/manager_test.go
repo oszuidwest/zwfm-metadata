@@ -42,10 +42,7 @@ func (m *mockOutput) Send(st *StructuredText) error {
 			return err
 		}
 	}
-	select {
-	case m.sendChan <- st:
-	default:
-	}
+	m.sendChan <- st
 	return nil
 }
 
@@ -135,11 +132,7 @@ func (f *capturingFilter) Decide(st *StructuredText) FilterAction {
 }
 
 func testMetadata(artist, title string) *Metadata {
-	return &Metadata{
-		Artist:    artist,
-		Title:     title,
-		UpdatedAt: time.Now(),
-	}
+	return &Metadata{Artist: artist, Title: title, UpdatedAt: time.Now()}
 }
 
 func expiringIn(title string, ttl time.Duration) *Metadata {
