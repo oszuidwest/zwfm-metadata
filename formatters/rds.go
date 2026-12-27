@@ -6,7 +6,6 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"golang.org/x/net/html"
 	"golang.org/x/text/unicode/norm"
 	"zwfm-metadata/core"
 )
@@ -49,11 +48,9 @@ var multiCharMappings = map[rune]string{
 // nonASCIIToASCII maps characters that NFD does not split into a base letter and marks.
 var nonASCIIToASCII = map[rune]rune{
 	// Punctuation
-	'‘': '\'', '’': '\'', '‚': '\'', '‛': '\'',
+	'‘': '\'', '’': '\'', '‚': '\'', '‛': '\'', '´': '\'',
 	'“': '"', '”': '"', '„': '"',
 	'‐': '-', '‑': '-', '–': '-', '—': '-', '―': '-',
-	// Spaces
-	'\u00a0': ' ', '\u2002': ' ', '\u2003': ' ', '\u2009': ' ', '\u200a': ' ', '\u202f': ' ',
 	// Nordic/Scandinavian
 	'ø': 'o', 'Ø': 'O',
 	// Icelandic
@@ -118,9 +115,12 @@ func (r *RDSFormatter) Format(st *core.StructuredText) {
 	smartTruncate(st)
 }
 
-// cleanField converts text to the RDS character set with normalized spacing.
+var tagRegex = regexp.MustCompile(`</?[a-zA-Z][^<>]*>`)
+
+// cleanField removes HTML tags and converts text to the RDS character set with normalized
+// spacing. The inputs have already decoded HTML entities.
 func cleanField(s string) string {
-	return strings.Join(strings.Fields(stripHTMLTags(s)), " ")
+	return strings.Join(strings.Fields(filterVisibleText(tagRegex.ReplaceAllString(s, " "))), " ")
 }
 
 // cleanAffix cleans a prefix or suffix but keeps the outer space that separates it from
@@ -188,37 +188,15 @@ func truncateAtWord(s string, maxRunes int) string {
 	return strings.TrimSpace(string(truncated))
 }
 
-func stripHTMLTags(text string) string {
-	doc, err := html.Parse(strings.NewReader(text))
-	if err != nil {
-		return filterVisibleText(text)
-	}
-
-	return filterVisibleText(extractText(doc))
-}
-
-func extractText(n *html.Node) string {
-	if n.Type == html.TextNode {
-		return n.Data
-	}
-
-	var result strings.Builder
-	for c := n.FirstChild; c != nil; c = c.NextSibling {
-		result.WriteString(extractText(c))
-	}
-
-	return result.String()
-}
-
-// filterVisibleText keeps printable ASCII and rdsCharset, turns line breaks and tabs into
-// spaces, and transliterates the rest per character.
+// filterVisibleText keeps printable ASCII and rdsCharset, writes all white space as spaces,
+// and transliterates the rest per character.
 func filterVisibleText(text string) string {
 	var b strings.Builder
 	for _, r := range norm.NFC.String(text) {
 		switch {
 		case r >= 32 && r <= 126, strings.ContainsRune(rdsCharset, r):
 			b.WriteRune(r)
-		case r == '\n', r == '\r', r == '\t':
+		case unicode.IsSpace(r):
 			b.WriteByte(' ')
 		case r > 127:
 			writeASCII(&b, r)

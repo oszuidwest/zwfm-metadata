@@ -6,7 +6,6 @@ require (
 	github.com/coder/websocket v1.8.17
 	github.com/srwiley/oksvg v0.1.0
 	github.com/srwiley/rasterx v0.0.0-20261128041338-3ef3aeed05cd
-	golang.org/x/net v0.65.0
 	golang.org/x/text v0.45.0
 )
 

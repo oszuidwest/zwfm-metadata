@@ -1096,7 +1096,7 @@ Radio Data System formatter (64-character limit)
 ```
 
 Smart processing for RDS compliance:
-- **HTML cleaning**: Strips all HTML tags (`<b>`, `<i>`, `<span>`, `<script>`) and decodes entities (`&amp;` → `&`, `&lt;` → `<`, `&quot;` → `"`, `&shy;` → soft hyphen, `&nbsp;` → non-breaking space)
+- **HTML cleaning**: Replaces HTML tags such as `<b>` and `<br>` by a space. A `<` without a closing `>`, as in `AC</DC`, stays. Entities such as `&amp;` are already decoded by the input
 - **RDS character set**: Keeps the characters of the basic RDS character set that Stereo Tool 11.06 sends correctly, and converts the rest to the closest match. Examples:
   - `BLØF`, `Café` and `Straße` stay as they are
   - `Ł` → `L`, while `ódź` stays as it is

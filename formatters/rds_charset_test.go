@@ -21,12 +21,14 @@ func TestRDSFormatterCharacters(t *testing.T) {
 		{name: "drops what has no mapping", in: "Кино 日本 🎵 end", want: "end"},
 		{name: "drops control characters", in: "a\x07b\x7fc", want: "abc"},
 		{name: "splits digraph letters by case", in: "\u01c8 \u01c9 \u01cb \u01cc \u01c5 \u01c6", want: "Lj lj Nj nj Dz dz"},
-		{name: "plain apostrophes", in: "Don\u2019t \u2018Stop\u2019 \u201aa\u201b", want: "Don't 'Stop' 'a'"},
+		{name: "plain apostrophes", in: "Don\u2019t \u2018Stop\u2019 \u201aa\u201b Rock\u00b4n", want: "Don't 'Stop' 'a' Rock'n"},
 		{name: "plain double quotes", in: "\u201cHello\u201d \u201eWorld\u201d", want: `"Hello" "World"`},
 		{name: "plain dashes", in: "Now \u2013 Then \u2014 Later \u2010a \u2011b \u2015c", want: "Now - Then - Later -a -b -c"},
 		{name: "ellipsis as three dots", in: "Wait\u2026", want: "Wait..."},
 		{name: "euro sign as EUR", in: "\u20ac5", want: "EUR5"},
-		{name: "plain spaces", in: "a\u00a0b\u2002c\u2003d\u2009e\u200af\u202fg", want: "a b c d e f g"},
+		{name: "plain spaces", in: "a\u00a0b\u2002c\u3000d\ne", want: "a b c d e"},
+		{name: "replaces HTML tags by a space", in: "<b>Line</b><BR/>Two", want: "Line Two"},
+		{name: "keeps a less-than sign that starts no tag", in: "AC</DC A <=> B<br>", want: "AC</DC A <=> B"},
 		// 64 characters but 121 bytes, so counting bytes would remove the parentheses.
 		{name: "keeps 64 characters", in: strings.Repeat("é", 57) + " (Live)", want: strings.Repeat("é", 57) + " (Live)"},
 	}
