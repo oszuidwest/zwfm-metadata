@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"zwfm-metadata/config"
@@ -41,6 +42,24 @@ func TestURLOutput_SendsBearerToken(t *testing.T) {
 	}
 	if body.Title != "Test" {
 		t.Errorf("body title = %q, want %q", body.Title, "Test")
+	}
+}
+
+func TestURLOutputReportsRedirect(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.Handle("/old", http.RedirectHandler("/new", http.StatusMovedPermanently))
+	mux.HandleFunc("/new", func(http.ResponseWriter, *http.Request) {
+		t.Error("redirect was followed")
+	})
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+
+	output, err := NewURLOutput("test", config.URLOutputConfig{URL: server.URL + "/old", Method: http.MethodPost})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := output.Send(&core.StructuredText{Title: "Test"}); err == nil || !strings.Contains(err.Error(), "status 301") {
+		t.Fatalf("Send() error = %v, want status 301", err)
 	}
 }
 

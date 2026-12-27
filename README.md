@@ -468,7 +468,7 @@ Sends metadata via HTTP GET with URL templates or POST with JSON payloads.
 ```
 
 ##### Settings
-- `url` (required) - Target URL (supports Go templates for GET requests)
+- `url` (required) - Target URL (supports Go templates for GET requests). Redirects are not followed: a 3xx response counts as a failed update, so set `url` to the final address
 - `method` (required) - HTTP method: "GET" or "POST"
 - `bearerToken` (optional) - Authorization bearer token
 - `payloadMapping` (optional) - Custom JSON payload structure for POST requests (see [Custom Payload Mapping](#custom-payload-mapping))

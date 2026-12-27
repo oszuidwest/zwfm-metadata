@@ -20,12 +20,9 @@ func init() {
 	}
 }
 
-var httpClient = &http.Client{Timeout: 10 * time.Second}
-
-// noRedirectClient returns redirects as is, so the target cannot send the request
-// on to another address.
-var noRedirectClient = &http.Client{
-	Timeout:       httpClient.Timeout,
+// httpClient refuses redirects, which could forward credentials or turn a POST into a GET.
+var httpClient = &http.Client{
+	Timeout:       10 * time.Second,
 	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 }
 
@@ -35,17 +32,17 @@ func Get(ctx context.Context, rawURL string) (*http.Response, error) {
 	if err != nil {
 		return nil, err
 	}
-	return do(noRedirectClient, req)
+	return do(req)
 }
 
-func do(client *http.Client, req *http.Request) (*http.Response, error) {
+func do(req *http.Request) (*http.Response, error) {
 	req.Header.Set("User-Agent", UserAgent())
-	return client.Do(req) //nolint:gosec // Targets are supplied by the operator.
+	return httpClient.Do(req) //nolint:gosec // Targets are supplied by the operator.
 }
 
-// DoOK reports non-2xx responses with up to 4 KiB of response body.
+// DoOK reports non-2xx responses, redirects included, with up to 4 KiB of response body.
 func DoOK(req *http.Request) error {
-	resp, err := doStatusOK(httpClient, req)
+	resp, err := doStatusOK(req)
 	if err != nil {
 		return err
 	}
@@ -53,10 +50,9 @@ func DoOK(req *http.Request) error {
 	return nil
 }
 
-// DoOKBody is DoOK that also returns up to 4 KiB of a 2xx response body. It does not
-// follow redirects, so credentials on the request only go to the requested address.
+// DoOKBody is DoOK that also returns up to 4 KiB of a 2xx response body.
 func DoOKBody(req *http.Request) ([]byte, error) {
-	resp, err := doStatusOK(noRedirectClient, req)
+	resp, err := doStatusOK(req)
 	if err != nil {
 		return nil, err
 	}
@@ -69,8 +65,8 @@ func DoOKBody(req *http.Request) ([]byte, error) {
 	return body, nil
 }
 
-func doStatusOK(client *http.Client, req *http.Request) (*http.Response, error) {
-	resp, err := do(client, req)
+func doStatusOK(req *http.Request) (*http.Response, error) {
+	resp, err := do(req)
 	if err != nil {
 		return nil, err
 	}
