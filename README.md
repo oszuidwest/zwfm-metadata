@@ -845,6 +845,7 @@ Smart processing for RDS compliance:
   - Characters without a match are dropped
 
 - **Punctuation**: Converts typographic quotes, dashes, ellipses and non-breaking spaces to ASCII (`Don’t` → `Don't`), and `€` to `EUR`
+- **Dollar sign**: Converts `$` to `S` (`Ke$ha` → `KeSha`), because radios that follow the RDS table show the `$` from Stereo Tool as `¤`
 - **Single-line output**: Converts newlines (`\n`, `\r`) and tabs (`\t`) to spaces for RDS displays
 - **Smart shortening**: Runs only while the complete output, including prefix and suffix, exceeds 64 characters. A prefix and suffix of more than 48 characters together are left out then. It rechecks the length after every step, and a step never empties the artist or title:
   1. Splits a title without an artist at the first ` - `, because URL and text inputs deliver both in one field

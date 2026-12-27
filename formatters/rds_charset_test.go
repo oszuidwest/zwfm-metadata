@@ -26,6 +26,7 @@ func TestRDSFormatterCharacters(t *testing.T) {
 		{name: "plain dashes", in: "Now \u2013 Then \u2014 Later \u2010a \u2011b \u2015c", want: "Now - Then - Later -a -b -c"},
 		{name: "ellipsis as three dots", in: "Wait\u2026", want: "Wait..."},
 		{name: "euro sign as EUR", in: "\u20ac5", want: "EUR5"},
+		{name: "dollar sign as S", in: "Ke$ha", want: "KeSha"},
 		{name: "plain spaces", in: "a\u00a0b\u2002c\u3000d\ne", want: "a b c d e"},
 		{name: "replaces HTML tags by a space", in: "<b>Line</b><BR/>Two", want: "Line Two"},
 		{name: "keeps a less-than sign that starts no tag", in: "AC</DC A <=> B<br>", want: "AC</DC A <=> B"},

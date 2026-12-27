@@ -188,12 +188,14 @@ func truncateAtWord(s string, maxRunes int) string {
 	return strings.TrimSpace(string(truncated))
 }
 
-// filterVisibleText keeps printable ASCII and rdsCharset, writes all white space as spaces,
-// and transliterates the rest per character.
+// filterVisibleText keeps printable ASCII and rdsCharset, writes $ as S and all white space
+// as spaces, and transliterates the rest per character.
 func filterVisibleText(text string) string {
 	var b strings.Builder
 	for _, r := range norm.NFC.String(text) {
 		switch {
+		case r == '$': // Stereo Tool sends 0x24, which is ¤ in the RDS table.
+			b.WriteByte('S')
 		case r >= 32 && r <= 126, strings.ContainsRune(rdsCharset, r):
 			b.WriteRune(r)
 		case unicode.IsSpace(r):
