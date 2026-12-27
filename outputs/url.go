@@ -141,11 +141,6 @@ func (u *URLOutput) sendGETRequest(payload *UniversalMetadata) error {
 		requestURL = b.String()
 	}
 
-	slog.Debug("Sending GET request",
-		"output", u.GetName(),
-		"url", requestURL,
-	)
-
 	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, requestURL, http.NoBody)
 	if err != nil {
 		return fmt.Errorf("create GET request: %w", err)
@@ -166,7 +161,6 @@ func (u *URLOutput) sendPOSTRequest(payload *UniversalMetadata) error {
 
 	slog.Debug("Sending POST request",
 		"output", u.GetName(),
-		"url", u.settings.URL,
 		"payload", string(jsonData),
 	)
 
@@ -197,7 +191,6 @@ func (u *URLOutput) doRequest(req *http.Request) error {
 	slog.Debug("Successfully sent request",
 		"output", u.GetName(),
 		"method", req.Method,
-		"url", req.URL.String(),
 	)
 	return nil
 }

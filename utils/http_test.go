@@ -67,9 +67,19 @@ func TestGetDoesNotFollowRedirects(t *testing.T) {
 	}
 }
 
-func TestValidateHTTPURLRefusesOtherSchemes(t *testing.T) {
-	if err := ValidateHTTPURL("ftp://example.com/now.txt"); err == nil {
-		t.Fatal("ValidateHTTPURL() error = nil, want an error for an ftp URL")
+func TestErrorsLeaveOutURL(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, requestErr := Get(ctx, "https://example.com?key=secret") //nolint:bodyclose // There is no response.
+	for name, err := range map[string]error{
+		"failed request": requestErr,
+		"invalid URL":    ValidateHTTPURL("https://example.com/%zz?key=secret"),
+		"other scheme":   ValidateHTTPURL("ftp://example.com?key=secret"),
+		"no host":        ValidateHTTPURL("https:/now?key=secret"),
+	} {
+		if err == nil || strings.Contains(err.Error(), "secret") {
+			t.Errorf("%s: error = %v, want an error without the URL", name, err)
+		}
 	}
 }
 
