@@ -17,7 +17,7 @@ const maxRDSLength = 64
 const maxRDSAffix = 48
 
 // rdsCharset holds codes 0x80 to 0xFE of the basic RDS character set (IEC 62106-4
-// Table 4) in code order, one row per table column. Other characters are transliterated.
+// Table 4) in code order, one row per table column.
 var rdsCharset = []rune("áàéèíìóòúùÑÇŞß¡Ĳ" +
 	"âäêëîïôöûüñçşğıĳ" +
 	"ªα©‰Ğěňőπ€£$←↑→↓" +
@@ -35,8 +35,7 @@ var (
 	remixRegex   = regexp.MustCompile(`(?i) - .*\b(Remix|Mix|Edit|Version|Instrumental|Acoustic|Live|Remaster|Radio)(ed|es)?\b.*$`)
 )
 
-// asciiSpellings spells characters outside rdsCharset in ASCII. Accented letters are not
-// listed, because NFD splits them into a base letter and marks.
+// asciiSpellings maps characters to ASCII, after NFD has split off any accents.
 var asciiSpellings = map[rune]string{
 	// ASCII without a code in the RDS table
 	'^': "-", '~': "-", '`': "'",
@@ -187,8 +186,8 @@ func EncodeRDS(text string) string {
 	return b.String()
 }
 
-// filterVisibleText keeps rdsCharset and printable ASCII, writes all white space as spaces,
-// spells the rest in ASCII per character, and drops what has no spelling.
+// filterVisibleText keeps rdsCharset, writes all white space as spaces, converts the rest
+// to ASCII per character, and drops what has no ASCII form.
 func filterVisibleText(text string) string {
 	var b strings.Builder
 	for _, r := range norm.NFC.String(text) {

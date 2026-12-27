@@ -81,7 +81,10 @@ func TestStereoToolOutput_SendsValuesLiterally(t *testing.T) {
 }
 
 func TestStereoToolOutput_ReturnsFieldErrors(t *testing.T) {
-	output := newTestStereoToolOutput(t, func(w http.ResponseWriter, _ *http.Request) {
+	output := newTestStereoToolOutput(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "9985") {
+			t.Error("sent RadioText without the encoding it needs")
+		}
 		http.Error(w, "unknown field", http.StatusBadRequest)
 	})
 

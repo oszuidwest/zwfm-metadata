@@ -14,7 +14,7 @@ func TestRDSFormatterCharacters(t *testing.T) {
 		want string
 	}{
 		{name: "composes decomposed letters", in: "Cafe\u0301", want: "Café"},
-		{name: "transliterates letters outside the table", in: "Łódź Ñandú ą", want: "Lódź Ñandú a"},
+		{name: "transliterates letters outside the table", in: "Łódź Ñandú ą ǿ Ǿ ﬁ Ð", want: "Lódź Ñandú a o O fi D"},
 		{name: "replaces ASCII that the RDS table lacks", in: "~a^b`c", want: "-a-b'c"},
 		{name: "drops what has no mapping", in: "Кино 日本 🎵 end", want: "end"},
 		{name: "drops control characters", in: "a\x07b\x7fc", want: "abc"},

@@ -33,7 +33,7 @@ func NewStereoToolOutput(name string, settings config.StereoToolOutputConfig) *S
 // independent; when one fails, the other is still sent.
 func (i *StereoToolOutput) Send(st *core.StructuredText) error {
 	metadata := st.String()
-	var songErr, radioTextErr error
+	var songErr error
 	var wg sync.WaitGroup
 	wg.Go(func() {
 		songErr = i.updateField("6751", "Streaming Output Song", metadata)
@@ -43,14 +43,12 @@ func (i *StereoToolOutput) Send(st *core.StructuredText) error {
 			songErr = nil
 		}
 	})
-	wg.Go(func() {
-		// 2 is "Raw RDS characters". From UTF-8, Stereo Tool gives $ and some others a wrong
-		// code. Stereo Tool 11.05 ignores this field in one request with RadioText.
-		radioTextErr = i.updateField("544", "Input character encoding", "2")
-		if radioTextErr == nil {
-			radioTextErr = i.updateField("9985", "FM RDS Radio Text", formatters.EncodeRDS(rdsTextEscaper.Replace(metadata)))
-		}
-	})
+	// 2 is "Raw RDS characters". From UTF-8, Stereo Tool gives $ and some others a wrong
+	// code. Stereo Tool 11.05 ignores this field in one request with RadioText.
+	radioTextErr := i.updateField("544", "Input character encoding", "2")
+	if radioTextErr == nil {
+		radioTextErr = i.updateField("9985", "FM RDS Radio Text", formatters.EncodeRDS(rdsTextEscaper.Replace(metadata)))
+	}
 	wg.Wait()
 	return errors.Join(songErr, radioTextErr)
 }
