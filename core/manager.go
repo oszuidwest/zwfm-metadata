@@ -1,11 +1,11 @@
 package core
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -126,10 +126,9 @@ func (mr *MetadataRouter) AddInput(input Input, spec InputSpec) error {
 	if _, exists := mr.inputs[name]; exists {
 		return fmt.Errorf("input with name %s already exists", name)
 	}
-	storedSpec := spec
-	storedSpec.Filters = slices.Clone(spec.Filters)
-	storedSpec.FilterNames = slices.Clone(spec.FilterNames)
-	mr.inputs[name] = &inputEntry{input: input, spec: storedSpec}
+	spec.Filters = slices.Clone(spec.Filters)
+	spec.FilterNames = slices.Clone(spec.FilterNames)
+	mr.inputs[name] = &inputEntry{input: input, spec: spec}
 	return nil
 }
 
@@ -162,13 +161,12 @@ func (mr *MetadataRouter) AddOutput(output Output, spec OutputSpec) error {
 		}
 	}
 
-	storedSpec := spec
-	storedSpec.Inputs = slices.Clone(spec.Inputs)
-	storedSpec.Formatters = slices.Clone(spec.Formatters)
-	storedSpec.FormatterNames = slices.Clone(spec.FormatterNames)
+	spec.Inputs = slices.Clone(spec.Inputs)
+	spec.Formatters = slices.Clone(spec.Formatters)
+	spec.FormatterNames = slices.Clone(spec.FormatterNames)
 	mr.outputs[name] = &outputEntry{
 		output: output,
-		spec:   storedSpec,
+		spec:   spec,
 		items:  make(map[string]*Metadata),
 		wake:   make(chan struct{}, 1),
 	}
@@ -199,14 +197,9 @@ func (mr *MetadataRouter) GetOutputs() []Output {
 	defer mr.mu.RUnlock()
 
 	outputs := make([]Output, 0, len(mr.outputs))
-	for _, entry := range mr.outputs {
-		outputs = append(outputs, entry.output)
+	for _, name := range slices.Sorted(maps.Keys(mr.outputs)) {
+		outputs = append(outputs, mr.outputs[name].output)
 	}
-
-	slices.SortFunc(outputs, func(a, b Output) int {
-		return cmp.Compare(a.GetName(), b.GetName())
-	})
-
 	return outputs
 }
 
@@ -216,7 +209,8 @@ func (mr *MetadataRouter) GetInputStatus() []InputStatus {
 	defer mr.mu.RUnlock()
 
 	statuses := make([]InputStatus, 0, len(mr.inputs))
-	for name, entry := range mr.inputs {
+	for _, name := range slices.Sorted(maps.Keys(mr.inputs)) {
+		entry := mr.inputs[name]
 		metadata := entry.input.GetMetadata()
 
 		status := InputStatus{
@@ -252,10 +246,6 @@ func (mr *MetadataRouter) GetInputStatus() []InputStatus {
 		statuses = append(statuses, status)
 	}
 
-	slices.SortFunc(statuses, func(a, b InputStatus) int {
-		return cmp.Compare(a.Name, b.Name)
-	})
-
 	return statuses
 }
 
@@ -265,7 +255,8 @@ func (mr *MetadataRouter) GetOutputStatus() []OutputStatus {
 	defer mr.mu.RUnlock()
 
 	statuses := make([]OutputStatus, 0, len(mr.outputs))
-	for name, entry := range mr.outputs {
+	for _, name := range slices.Sorted(maps.Keys(mr.outputs)) {
+		entry := mr.outputs[name]
 		statuses = append(statuses, OutputStatus{
 			Name:         name,
 			Type:         entry.spec.Type,
@@ -275,10 +266,6 @@ func (mr *MetadataRouter) GetOutputStatus() []OutputStatus {
 			CurrentInput: entry.currentInput,
 		})
 	}
-
-	slices.SortFunc(statuses, func(a, b OutputStatus) int {
-		return cmp.Compare(a.Name, b.Name)
-	})
 
 	return statuses
 }
@@ -324,9 +311,6 @@ func (mr *MetadataRouter) Start(ctx context.Context) error {
 
 	mr.mu.Unlock()
 	mr.processInitialMetadata()
-
-	slog.Info("Started centralized metadata router")
-
 	return nil
 }
 
@@ -403,8 +387,6 @@ func (mr *MetadataRouter) findHighestPriorityInput(entry *outputEntry) (string, 
 func (mr *MetadataRouter) startExpirationChecker(ctx context.Context) {
 	ticks := time.NewTicker(time.Second)
 	defer ticks.Stop()
-
-	slog.Info("Started expiration checker (1 second interval)")
 
 	for {
 		select {
@@ -500,35 +482,22 @@ func (mr *MetadataRouter) schedule(
 // runOutputWorker serializes sends. Cancellation drops pending work but cannot
 // interrupt an active Send.
 func (mr *MetadataRouter) runOutputWorker(ctx context.Context, outputName string, entry *outputEntry) {
-	timer := time.NewTimer(0)
-	timer.Stop()
-	defer timer.Stop()
-
 	for {
 		mr.mu.RLock()
 		pending := entry.pending
 		mr.mu.RUnlock()
 
-		if pending == nil {
-			select {
-			case <-ctx.Done():
-				return
-			case <-entry.wake:
-			}
-			continue
+		var ready <-chan time.Time // never fires without a pending update
+		if pending != nil {
+			ready = time.After(time.Until(pending.readyAt))
 		}
-
-		timer.Reset(time.Until(pending.readyAt))
 		select {
 		case <-ctx.Done():
 			return
 		case <-entry.wake:
-			timer.Stop()
-			continue
-		case <-timer.C:
+		case <-ready:
+			mr.executeUpdate(outputName, entry, pending)
 		}
-
-		mr.executeUpdate(outputName, entry, pending)
 	}
 }
 
@@ -599,7 +568,6 @@ func applyFilterAction(st *StructuredText, action FilterAction) {
 	case FilterReject:
 		st.Artist = ""
 		st.Title = ""
-	case FilterPass:
 	}
 }
 

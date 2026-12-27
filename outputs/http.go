@@ -112,12 +112,7 @@ func (h *HTTPOutput) serve(w http.ResponseWriter, path string) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	response, ok := (*responses)[path]
-	if !ok {
-		w.WriteHeader(http.StatusNoContent)
-		return
-	}
-
+	response := (*responses)[path]
 	w.Header().Set("Content-Type", response.contentType)
 
 	if _, err := w.Write(response.data); err != nil {

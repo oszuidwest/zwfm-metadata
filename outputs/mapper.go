@@ -40,9 +40,6 @@ func NewPayloadMapper(mapping map[string]any) (*PayloadMapper, error) {
 func (pm *PayloadMapper) compileTemplates(value any) error {
 	switch v := value.(type) {
 	case string:
-		if !isTemplate(v) {
-			return nil
-		}
 		if _, seen := pm.templates[v]; seen {
 			return nil
 		}
@@ -68,10 +65,6 @@ func (pm *PayloadMapper) compileTemplates(value any) error {
 		}
 	}
 	return nil
-}
-
-func isTemplate(s string) bool {
-	return strings.Contains(s, "{{")
 }
 
 // Apply returns the mapped payload for um, or um itself when there is no mapping.
@@ -117,13 +110,8 @@ func (pm *PayloadMapper) processMappingSlice(items []any, data any) []any {
 }
 
 func (pm *PayloadMapper) processTemplate(s string, data any) string {
-	tmpl := pm.templates[s]
-	if tmpl == nil {
-		return s
-	}
-
 	var b strings.Builder
-	if err := tmpl.Execute(&b, data); err != nil {
+	if err := pm.templates[s].Execute(&b, data); err != nil {
 		slog.Error("Failed to execute template", "template", s, "error", err)
 		return ""
 	}

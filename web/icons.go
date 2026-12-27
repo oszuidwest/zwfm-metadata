@@ -57,26 +57,21 @@ type icoDirEntry struct {
 func generateFaviconICO(svg string) ([]byte, error) {
 	sizes := []uint8{16, 32}
 
-	layers := make([][]byte, 0, len(sizes))
-	for _, size := range sizes {
-		data, err := generateIconPNG(svg, int(size))
-		if err != nil {
-			return nil, err
-		}
-		layers = append(layers, data)
-	}
-
-	buf := &bytes.Buffer{}
+	buf, layers := &bytes.Buffer{}, &bytes.Buffer{}
 	// ICONDIR: reserved, type 1 (icon), image count.
 	if err := binary.Write(buf, binary.LittleEndian, []uint16{0, 1, 2}); err != nil {
 		return nil, fmt.Errorf("write ico header: %w", err)
 	}
 
-	offset := 6 + 16*len(layers)
-	for i, data := range layers {
+	for _, size := range sizes {
+		data, err := generateIconPNG(svg, int(size))
+		if err != nil {
+			return nil, err
+		}
+		offset := 6 + 16*len(sizes) + layers.Len()
 		if err := binary.Write(buf, binary.LittleEndian, icoDirEntry{
-			Width:    sizes[i],
-			Height:   sizes[i],
+			Width:    size,
+			Height:   size,
 			Planes:   1,
 			BitCount: 32,
 			Size:     uint32(len(data)), //nolint:gosec // PNG layers are a few KB
@@ -84,14 +79,10 @@ func generateFaviconICO(svg string) ([]byte, error) {
 		}); err != nil {
 			return nil, fmt.Errorf("write ico directory: %w", err)
 		}
-		offset += len(data)
+		layers.Write(data)
 	}
 
-	for _, data := range layers {
-		buf.Write(data)
-	}
-
-	return buf.Bytes(), nil
+	return append(buf.Bytes(), layers.Bytes()...), nil
 }
 
 func generateIconPNG(svg string, size int) ([]byte, error) {
