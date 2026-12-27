@@ -834,7 +834,7 @@ Radio Data System formatter (64-character limit)
 ```
 
 Smart processing for RDS compliance:
-- **HTML cleaning**: Strips all HTML tags (`<b>`, `<i>`, `<span>`, `<script>`) and decodes entities (`&amp;` → `&`, `&lt;` → `<`, `&quot;` → `"`, `&shy;` → soft hyphen, `&nbsp;` → non-breaking space)
+- **HTML cleaning**: Replaces HTML tags such as `<b>` and `<br>` by a space. A `<` without a closing `>`, as in `AC</DC`, stays. Entities such as `&amp;` are already decoded by the input
 - **RDS character set**: Keeps the characters of the basic RDS character set that Stereo Tool 11.06 sends correctly, and converts the rest to the closest match. Examples:
   - `BLØF`, `Café` and `Straße` stay as they are
   - `Ł` → `L`, while `ódź` stays as it is
@@ -842,12 +842,12 @@ Smart processing for RDS compliance:
 
 - **Punctuation**: Converts typographic quotes, dashes, ellipses and non-breaking spaces to ASCII (`Don’t` → `Don't`), and `€` to `EUR`
 - **Single-line output**: Converts newlines (`\n`, `\r`) and tabs (`\t`) to spaces for RDS displays
-- **Smart shortening**: Runs only while the complete output, including prefix and suffix, exceeds 64 characters. It rechecks the length after every step:
-  1. Removes all parenthesized segments from the title, then from the artist
-  2. Removes all bracketed segments from the title, then from the artist
-  3. Removes trailing featured-artist clauses (`feat.`, `ft.`, `featuring`, `with`, or `&`) from the artist, then from the title
-  4. Removes a final hyphen-delimited title segment when it contains `Remix`, `Mix`, `Edit`, `Version`, `Instrumental`, `Acoustic`, `Live`, `Remaster`, or `Radio`
-  5. Truncates at word boundaries with `...` if the output is still too long
+- **Smart shortening**: Runs only while the complete output, including prefix and suffix, exceeds 64 characters. A prefix and suffix of more than 48 characters together are left out then. It rechecks the length after every step, and a step never empties the artist or title:
+  1. Splits a title without an artist at the first ` - `, because URL and text inputs deliver both in one field
+  2. Removes everything between `()` or `[]` from the title, then from the artist
+  3. Removes other artists from the artist (`feat.`, `ft.` or `featuring`, then `with` or `&`), then `feat.`, `ft.` or `featuring` from the title
+  4. Removes the part of the title from ` - ` on when it contains the word `Remix`, `Mix`, `Edit`, `Version`, `Instrumental`, `Acoustic`, `Live`, `Remaster`, or `Radio`, also with `ed` or `es` behind it, as in `Remastered`
+  5. Truncates with `...` if the output is still too long, at a word boundary when there is one nearby
 
 ### Usage
 

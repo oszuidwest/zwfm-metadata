@@ -15,55 +15,23 @@ const maxReconnectDelay = 30000;
 let silenceTimer = null;
 const silenceTimeout = 25000;
 
-function el(tag, className, textContent) {
+function el(tag, className = '', textContent = '') {
     const element = document.createElement(tag);
-    if (className) {
-        element.className = className;
-    }
-    if (textContent !== undefined) {
-        element.textContent = textContent;
-    }
-    return element;
-}
-
-function createLabeledField(
-    label,
-    value,
-    labelClass = 'text-muted-dark',
-    valueClass = 'font-semibold',
-) {
-    const container = el('div', 'mb-2');
-    const labelSpan = el('span', labelClass, `${label}: `);
-    const valueSpan = el('span', valueClass, value);
-    container.append(labelSpan, valueSpan);
-    return container;
+    return Object.assign(element, { className, textContent });
 }
 
 function createBadge(text, classes) {
     return el('span', `badge ${classes}`, text);
 }
 
-function createStatusBadge(status) {
-    const config = STATUS_CONFIG[status] || STATUS_CONFIG.unavailable;
-    const container = el('div', 'flex items-center mb-3');
-    const dot = el('span', `status-dot ${config.dot}`);
-    const label = el('span', `font-semibold ${config.text}`, config.label);
-    container.append(dot, label);
-    return container;
-}
-
-function createMetadataCard(name, type, headerClass, hasChanged) {
+function createMetadataCard({ name, type }, hasChanged) {
     const card = el('div', 'card');
     if (hasChanged) {
         animateCardChange(card);
     }
 
-    const header = el('div', `card-header ${headerClass}`);
-    const titleRow = el('div', 'card-title-row');
-    const h3 = el('h3', null, name);
-    const typeBadge = createBadge(type, TAG_CLASSES.type);
-    titleRow.append(h3, typeBadge);
-    header.appendChild(titleRow);
+    const header = el('div', 'card-header');
+    header.append(el('h3', '', name), createBadge(type, 'badge-type'));
 
     const body = el('div', 'card-body');
 
@@ -72,52 +40,16 @@ function createMetadataCard(name, type, headerClass, hasChanged) {
 }
 
 const STATUS_CONFIG = {
-    available: { dot: 'bg-success', text: 'text-success', label: 'Available' },
-    expired: { dot: 'bg-warning', text: 'text-warning', label: 'Expired' },
-    unavailable: {
-        dot: 'bg-danger',
-        text: 'text-danger',
-        label: 'Unavailable',
-    },
+    available: { color: 'text-success', label: 'Available' },
+    expired: { color: 'text-warning', label: 'Expired' },
+    unavailable: { color: 'text-danger', label: 'Unavailable' },
 };
-
-const CONNECTION_LABELS = {
-    connected: 'Connected',
-    disconnected: 'Disconnected',
-    connecting: 'Connecting',
-};
-
-const TAG_CLASSES = {
-    input: 'badge-input',
-    formatter: 'badge-brand',
-    filter: 'badge-brand',
-    type: 'badge-type',
-};
-
-const CARD_HEADER_CLASSES = {
-    input: 'card-header-brand',
-    output: 'card-header-slate',
-};
-
-function hasDataChanged(current, previous, compareKeys) {
-    if (!previous) {
-        return true;
-    }
-    return compareKeys.some((key) => {
-        if (typeof current[key] === 'object') {
-            return (
-                JSON.stringify(current[key]) !== JSON.stringify(previous[key])
-            );
-        }
-        return current[key] !== previous[key];
-    });
-}
 
 function establishWebSocketConnection() {
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const wsUrl = `${protocol}//${window.location.host}/ws/dashboard`;
 
-    updateConnectionStatus('connecting');
+    updateConnectionStatus('Connecting');
     ws = new WebSocket(wsUrl);
     restartSilenceTimer();
 
@@ -125,7 +57,7 @@ function establishWebSocketConnection() {
         // After a slow handshake, the first message still gets the full timeout.
         restartSilenceTimer();
         reconnectDelay = 1000;
-        updateConnectionStatus('connected');
+        updateConnectionStatus('Connected');
     };
 
     ws.onmessage = (event) => {
@@ -148,7 +80,7 @@ function restartSilenceTimer() {
 
 function handleDisconnect() {
     clearTimeout(silenceTimer);
-    updateConnectionStatus('disconnected');
+    updateConnectionStatus('Disconnected');
 
     setTimeout(() => {
         establishWebSocketConnection();
@@ -159,9 +91,9 @@ function handleDisconnect() {
 function updateConnectionStatus(status) {
     const plugIcon = document.getElementById('plug-icon');
     const statusText = document.getElementById('connection-status');
-    const connecting = status === 'connecting';
+    const connecting = status === 'Connecting';
 
-    statusText.textContent = CONNECTION_LABELS[status] || 'Unknown';
+    statusText.textContent = status;
     plugIcon.classList.toggle('animate-pulse', connecting);
     statusText.classList.toggle('animate-pulse', connecting);
 }
@@ -225,130 +157,88 @@ function updateStatistics(data) {
     }
 }
 
-function buildMetadataBox(metadata) {
-    if (!metadata) {
-        return null;
+function appendFieldBox(
+    parent,
+    className,
+    fields,
+    labelClass = 'text-muted-dark',
+    valueClass = 'font-semibold',
+) {
+    const present = Object.entries(fields).filter(([, value]) => value);
+    if (!present.length) {
+        return;
     }
 
-    const metadataFields = [
-        { key: 'artist', label: 'Artist' },
-        { key: 'title', label: 'Title' },
-        { key: 'songID', label: 'Song ID' },
-        { key: 'duration', label: 'Duration' },
-    ];
-
-    const fields = metadataFields
-        .filter((field) => metadata[field.key])
-        .map((field) => createLabeledField(field.label, metadata[field.key]));
-
-    if (fields.length === 0) {
-        return null;
-    }
-
-    const container = el(
-        'div',
-        'content-box-bordered mt-4 font-mono text-sm break-all',
-    );
-    container.append(...fields);
-    return container;
-}
-
-function buildPrefixSuffixBox(input) {
-    const fields = [
-        { label: 'Prefix', value: input.prefix },
-        { label: 'Suffix', value: input.suffix },
-    ].filter((f) => f.value);
-
-    if (fields.length === 0) {
-        return null;
-    }
-
-    const container = el('div', 'mt-3 space-y-1');
-    for (const field of fields) {
-        const wrapper = el('div', 'text-sm');
-        wrapper.appendChild(
-            createLabeledField(
-                field.label,
-                field.value,
-                'text-muted',
-                'font-mono',
-            ),
+    const box = el('div', className);
+    for (const [label, value] of present) {
+        const row = el('div', 'mb-2');
+        row.append(
+            el('span', labelClass, `${label}: `),
+            el('span', valueClass, value),
         );
-        container.appendChild(wrapper);
+        box.appendChild(row);
     }
-    return container;
+    parent.appendChild(box);
 }
 
-function buildBadgeSection(label, items, badgeClass) {
-    if (!items || items.length === 0) {
-        return null;
+function appendBadgeSection(parent, label, items, badgeClass, margin = 'mt-4') {
+    if (!items?.length) {
+        return;
     }
 
-    const container = el('div');
-    container.appendChild(el('div', 'section-label', label));
-
-    const badgeContainer = el('div', 'flex flex-wrap gap-2');
-    for (const item of items) {
-        badgeContainer.appendChild(createBadge(item, badgeClass));
-    }
-    container.appendChild(badgeContainer);
-
-    return container;
+    const badges = el('div', 'badges');
+    badges.append(...items.map((item) => createBadge(item, badgeClass)));
+    parent.append(el('div', `section-label ${margin}`, label), badges);
 }
 
 function buildInputTimestampBox(input) {
-    const container = el('div', 'text-muted text-sm mt-4 pt-4 border-t');
+    const container = el('div', 'text-muted text-sm card-divider');
     const isAvailable = input.status === 'available';
     const updatedTime = formatDisplayTime(input.updatedAt, isAvailable);
 
-    const updatedDiv = el('div');
-    const labelSpan = el('span', null, 'Updated: ');
     const timeSpan = el('span', isAvailable ? 'font-medium' : '', updatedTime);
     if (isAvailable && input.updatedAt) {
         timeSpan.dataset.timestamp = input.updatedAt;
     }
-    updatedDiv.append(labelSpan, timeSpan);
-    container.appendChild(updatedDiv);
+    container.append('Updated: ', timeSpan);
 
     if (input.expiresAt) {
         container.appendChild(
-            el('div', null, `Expires: ${formatDisplayTime(input.expiresAt)}`),
+            el('div', '', `Expires: ${formatDisplayTime(input.expiresAt)}`),
         );
     }
 
     return container;
 }
 
-function appendIfPresent(parent, element) {
-    if (element) {
-        parent.appendChild(element);
-    }
-}
-
 function buildInputCard(input, prevInput) {
-    const hasChanged = hasDataChanged(input, prevInput, ['status', 'metadata']);
-
     const { card, body } = createMetadataCard(
-        input.name,
-        input.type,
-        CARD_HEADER_CLASSES.input,
-        hasChanged,
+        input,
+        input.status !== prevInput?.status ||
+            JSON.stringify(input.metadata) !==
+                JSON.stringify(prevInput?.metadata),
     );
 
-    body.appendChild(createStatusBadge(input.status));
-    appendIfPresent(body, buildPrefixSuffixBox(input));
-
-    const filterSection = buildBadgeSection(
-        'Filters',
-        input.filters,
-        TAG_CLASSES.filter,
+    const status = STATUS_CONFIG[input.status] || STATUS_CONFIG.unavailable;
+    body.appendChild(el('div', `status ${status.color}`, status.label));
+    appendFieldBox(
+        body,
+        'mt-3 text-sm',
+        { Prefix: input.prefix, Suffix: input.suffix },
+        'text-muted',
+        'font-mono',
     );
-    if (filterSection) {
-        filterSection.classList.add('mt-3');
-        body.appendChild(filterSection);
-    }
-
-    appendIfPresent(body, buildMetadataBox(input.metadata));
+    appendBadgeSection(body, 'Filters', input.filters, 'badge-brand', 'mt-3');
+    appendFieldBox(
+        body,
+        'content-box-bordered mt-4 font-mono text-sm break-all',
+        {
+            Artist: input.metadata?.artist,
+            Title: input.metadata?.title,
+            'Song ID': input.metadata?.songID,
+            Duration: input.metadata?.duration,
+        },
+    );
     body.appendChild(buildInputTimestampBox(input));
 
     return card;
@@ -382,29 +272,22 @@ function updateCards(containerId, items, buildCard) {
     }
 }
 
-function buildStatColumn(label, value, valueClass) {
+function buildStatColumn(label, value, valueClass = '') {
     const col = el('div');
     col.appendChild(el('div', 'text-muted-dark text-sm', label));
-    const className = valueClass
-        ? `font-bold text-lg ${valueClass}`
-        : 'font-bold text-lg';
-    col.appendChild(el('div', className, value));
+    col.appendChild(el('div', `output-value ${valueClass}`, value));
     return col;
 }
 
 function buildOutputCard(output, prevOutput) {
-    const hasChanged = hasDataChanged(output, prevOutput, ['currentInput']);
-
     const { card, body } = createMetadataCard(
-        output.name,
-        output.type,
-        CARD_HEADER_CLASSES.output,
-        hasChanged,
+        output,
+        !prevOutput || output.currentInput !== prevOutput.currentInput,
     );
 
-    const statsBox = el('div', 'content-box mb-4');
+    const statsBox = el('div', 'content-box');
     const inputValueClass = output.currentInput ? 'text-success' : 'text-faint';
-    const timingStats = el('div', 'output-stats mt-4 pt-4 border-t');
+    const timingStats = el('div', 'output-stats card-divider');
     timingStats.append(
         buildStatColumn('Delay', `${output.delay}s`),
         buildStatColumn(
@@ -422,26 +305,13 @@ function buildOutputCard(output, prevOutput) {
     );
     body.appendChild(statsBox);
 
-    const tagsContainer = el('div', 'space-y-4');
-
-    appendIfPresent(
-        tagsContainer,
-        buildBadgeSection(
-            'Inputs (priority order)',
-            output.inputs,
-            TAG_CLASSES.input,
-        ),
+    appendBadgeSection(
+        body,
+        'Inputs (priority order)',
+        output.inputs,
+        'badge-input',
     );
-    appendIfPresent(
-        tagsContainer,
-        buildBadgeSection(
-            'Formatters',
-            output.formatters,
-            TAG_CLASSES.formatter,
-        ),
-    );
-
-    body.appendChild(tagsContainer);
+    appendBadgeSection(body, 'Formatters', output.formatters, 'badge-brand');
 
     return card;
 }

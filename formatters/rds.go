@@ -6,12 +6,14 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"golang.org/x/net/html"
 	"golang.org/x/text/unicode/norm"
 	"zwfm-metadata/core"
 )
 
 const maxRDSLength = 64
+
+// maxRDSAffix leaves 16 characters for the song, including the separator.
+const maxRDSAffix = 48
 
 // rdsCharset holds the non-ASCII characters of the basic RDS character set (IEC 62106-4
 // Table 4) that Stereo Tool 11.06 puts on air with the code from that table, measured
@@ -26,11 +28,11 @@ const rdsCharset = "áàéèíìóòúùÑÇŞßĲ" +
 	"ãåæœŵýõøþŋŕćśźŧ"
 
 var (
-	parenRegex   = regexp.MustCompile(`\s*\([^)]*\)`)
-	bracketRegex = regexp.MustCompile(`\s*\[[^\]]*\]`)
-	featRegex    = regexp.MustCompile(`(?i)\s+(feat\.?|ft\.?|featuring|with)\s+.+$`)
-	ampFeatRegex = regexp.MustCompile(`(?i)\s+&\s+.+$`)
-	remixRegex   = regexp.MustCompile(`(?i)\s*[-–]\s*.*(Remix|Mix|Edit|Version|Instrumental|Acoustic|Live|Remaster|Radio).*$`)
+	// bracketRegex matches [...] and (...), the latter with one nested level.
+	bracketRegex = regexp.MustCompile(`\s*(\(([^()]|\([^()]*\))*\)|\[[^\]]*\])`)
+	featRegex    = regexp.MustCompile(`(?i) (feat\.?|ft\.?|featuring) .+$`)
+	withRegex    = regexp.MustCompile(`(?i) (&|with) .+$`)
+	remixRegex   = regexp.MustCompile(`(?i) - .*\b(Remix|Mix|Edit|Version|Instrumental|Acoustic|Live|Remaster|Radio)(ed|es)?\b.*$`)
 )
 
 // multiCharMappings maps Unicode characters that expand to multiple ASCII characters.
@@ -46,11 +48,9 @@ var multiCharMappings = map[rune]string{
 // nonASCIIToASCII maps characters that NFD does not split into a base letter and marks.
 var nonASCIIToASCII = map[rune]rune{
 	// Punctuation
-	'‘': '\'', '’': '\'', '‚': '\'', '‛': '\'',
+	'‘': '\'', '’': '\'', '‚': '\'', '‛': '\'', '´': '\'',
 	'“': '"', '”': '"', '„': '"',
 	'‐': '-', '‑': '-', '–': '-', '—': '-', '―': '-',
-	// Spaces
-	'\u00a0': ' ', '\u2002': ' ', '\u2003': ' ', '\u2009': ' ', '\u200a': ' ', '\u202f': ' ',
 	// Nordic/Scandinavian
 	'ø': 'o', 'Ø': 'O',
 	// Icelandic
@@ -78,36 +78,49 @@ func (r *RDSFormatter) Format(st *core.StructuredText) {
 	st.Prefix = cleanAffix(st.Prefix)
 	st.Suffix = cleanAffix(st.Suffix)
 
+	if utf8.RuneCountInString(st.Prefix+st.Suffix) > maxRDSAffix && st.Len() > maxRDSLength {
+		st.Prefix, st.Suffix = "", ""
+	}
+	if st.Len() <= maxRDSLength {
+		return
+	}
+
+	// URL and text inputs deliver "Artist - Title" in one field.
+	if artist, title, found := strings.Cut(st.Title, st.Separator); found && st.Artist == "" {
+		st.Artist, st.Title = artist, title
+	}
+
 	steps := []struct {
 		field *string
 		re    *regexp.Regexp
 	}{
-		{&st.Title, parenRegex},
-		{&st.Artist, parenRegex},
 		{&st.Title, bracketRegex},
 		{&st.Artist, bracketRegex},
 		{&st.Artist, featRegex},
-		{&st.Artist, ampFeatRegex},
+		{&st.Artist, withRegex},
 		{&st.Title, featRegex},
-		{&st.Title, ampFeatRegex},
 		{&st.Title, remixRegex},
 	}
 
 	for _, step := range steps {
+		// A step never empties a field, such as the title "[Song] (Live)".
+		if short := strings.TrimSpace(step.re.ReplaceAllString(*step.field, "")); short != "" {
+			*step.field = short
+		}
 		if st.Len() <= maxRDSLength {
 			return
 		}
-		*step.field = strings.TrimSpace(step.re.ReplaceAllString(*step.field, ""))
 	}
 
-	if st.Len() > maxRDSLength {
-		smartTruncate(st)
-	}
+	smartTruncate(st)
 }
 
-// cleanField converts text to the RDS character set with normalized spacing.
+var tagRegex = regexp.MustCompile(`</?[a-zA-Z][^<>]*>`)
+
+// cleanField removes HTML tags and converts text to the RDS character set with normalized
+// spacing. The inputs have already decoded HTML entities.
 func cleanField(s string) string {
-	return strings.Join(strings.Fields(stripHTMLTags(s)), " ")
+	return strings.Join(strings.Fields(filterVisibleText(tagRegex.ReplaceAllString(s, " "))), " ")
 }
 
 // cleanAffix cleans a prefix or suffix but keeps the outer space that separates it from
@@ -134,18 +147,8 @@ func smartTruncate(st *core.StructuredText) {
 	}
 
 	available := maxRDSLength - overhead
-	if available <= 0 {
-		st.Artist = ""
-		st.Title = ""
-		return
-	}
-
 	artistLen := utf8.RuneCountInString(st.Artist)
 	titleLen := utf8.RuneCountInString(st.Title)
-
-	if artistLen+titleLen <= available {
-		return
-	}
 
 	const minTitleLen = 10
 	const ellipsis = "..."
@@ -185,37 +188,15 @@ func truncateAtWord(s string, maxRunes int) string {
 	return strings.TrimSpace(string(truncated))
 }
 
-func stripHTMLTags(text string) string {
-	doc, err := html.Parse(strings.NewReader(text))
-	if err != nil {
-		return filterVisibleText(text)
-	}
-
-	return filterVisibleText(extractText(doc))
-}
-
-func extractText(n *html.Node) string {
-	if n.Type == html.TextNode {
-		return n.Data
-	}
-
-	var result strings.Builder
-	for c := n.FirstChild; c != nil; c = c.NextSibling {
-		result.WriteString(extractText(c))
-	}
-
-	return result.String()
-}
-
-// filterVisibleText keeps printable ASCII and rdsCharset, turns line breaks and tabs into
-// spaces, and transliterates the rest per character.
+// filterVisibleText keeps printable ASCII and rdsCharset, writes all white space as spaces,
+// and transliterates the rest per character.
 func filterVisibleText(text string) string {
 	var b strings.Builder
 	for _, r := range norm.NFC.String(text) {
 		switch {
 		case r >= 32 && r <= 126, strings.ContainsRune(rdsCharset, r):
 			b.WriteRune(r)
-		case r == '\n', r == '\r', r == '\t':
+		case unicode.IsSpace(r):
 			b.WriteByte(' ')
 		case r > 127:
 			writeASCII(&b, r)

@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"sync"
 
@@ -29,21 +28,26 @@ func NewStereoToolOutput(name string, settings config.StereoToolOutputConfig) *S
 	return &StereoToolOutput{OutputBase: core.NewOutputBase(name), settings: settings}
 }
 
-// Send updates Stereo Tool's RDS and streaming metadata fields.
+// Send updates Stereo Tool's RDS and streaming metadata fields concurrently because
+// they are independent; a failing field does not stop the other.
 func (i *StereoToolOutput) Send(st *core.StructuredText) error {
-	return i.sendToStereoTool(st.String())
-}
-
-// Stereo Tool 10.75 and 11.05 use these metadata field IDs.
-var stereoToolFields = []struct {
-	id     int
-	name   string
-	format func(string) string
-	// optional fields may not exist: the generic plugin build has no Song field.
-	optional bool
-}{
-	{id: 6751, name: "Streaming Output Song", format: func(s string) string { return s }, optional: true},
-	{id: 9985, name: "FM RDS Radio Text", format: rdsTextEscaper.Replace},
+	metadata := st.String()
+	var songErr, radioTextErr error
+	var wg sync.WaitGroup
+	// Stereo Tool 10.75 and 11.05 use these metadata field IDs.
+	wg.Go(func() {
+		songErr = i.updateField("6751", "Streaming Output Song", metadata)
+		// The generic plugin build has no Song field.
+		if errors.Is(songErr, errStereoToolUnknownField) {
+			slog.Debug("Skipped Stereo Tool field", "output", i.GetName(), "field", "Streaming Output Song")
+			songErr = nil
+		}
+	})
+	wg.Go(func() {
+		radioTextErr = i.updateField("9985", "FM RDS Radio Text", rdsTextEscaper.Replace(metadata))
+	})
+	wg.Wait()
+	return errors.Join(songErr, radioTextErr)
 }
 
 // rdsTextEscaper escapes what Stereo Tool reads as RDS text formatting: "/" separates
@@ -51,25 +55,6 @@ var stereoToolFields = []struct {
 var rdsTextEscaper = strings.NewReplacer(`\`, `\\`, `/`, `\/`, `:`, `\:`, `<`, `\<`, `>`, `\>`, `|`, `\|`)
 
 var errStereoToolUnknownField = errors.New("stereo tool does not know this field")
-
-// sendToStereoTool updates the fields concurrently because they are independent;
-// a failing field does not stop the others.
-func (i *StereoToolOutput) sendToStereoTool(metadata string) error {
-	errs := make([]error, len(stereoToolFields))
-	var wg sync.WaitGroup
-	for n, field := range stereoToolFields {
-		wg.Go(func() {
-			err := i.updateField(field.id, field.name, field.format(metadata))
-			if field.optional && errors.Is(err, errStereoToolUnknownField) {
-				slog.Debug("Skipped Stereo Tool field", "output", i.GetName(), "field", field.name)
-				return
-			}
-			errs[n] = err
-		})
-	}
-	wg.Wait()
-	return errors.Join(errs...)
-}
 
 // stereoToolQuote quotes a value for Stereo Tool's JSON reader, which decodes no escapes
 // and ends a value at its quote character. It accepts single quotes too, so a double
@@ -84,8 +69,8 @@ func stereoToolQuote(value string) string {
 	return `"` + strings.ReplaceAll(value, `"`, `'`) + `"`
 }
 
-func (i *StereoToolOutput) updateField(id int, fieldName, value string) error {
-	payload := `{"` + strconv.Itoa(id) + `":{"forced":"1","new_value":` + stereoToolQuote(value) + `}}`
+func (i *StereoToolOutput) updateField(id, fieldName, value string) error {
+	payload := `{"` + id + `":{"forced":"1","new_value":` + stereoToolQuote(value) + `}}`
 
 	escapedPayload := strings.ReplaceAll(url.QueryEscape(payload), "+", "%20")
 	host := joinHostPort(i.settings.Hostname, i.settings.Port)

@@ -1,9 +1,6 @@
 package core
 
-import (
-	"strings"
-	"unicode/utf8"
-)
+import "unicode/utf8"
 
 // StructuredText preserves field boundaries during formatting, enabling accurate
 // position tracking for protocols like DAB+ Dynamic Label Plus.
@@ -35,73 +32,49 @@ func NewStructuredText(m *Metadata) *StructuredText {
 
 // String assembles all fields into a single display string.
 func (st *StructuredText) String() string {
-	if st == nil {
-		return ""
+	separator := ""
+	if st.IsRunning() {
+		separator = st.Separator
 	}
-
-	var b strings.Builder
-	b.Grow(len(st.Prefix) + len(st.Artist) + len(st.Separator) + len(st.Title) + len(st.Suffix))
-
-	b.WriteString(st.Prefix)
-
-	if st.Artist != "" {
-		b.WriteString(st.Artist)
-		if st.Title != "" {
-			b.WriteString(st.Separator)
-		}
-	}
-
-	b.WriteString(st.Title)
-	b.WriteString(st.Suffix)
-
-	return b.String()
+	return st.Prefix + st.Artist + separator + st.Title + st.Suffix
 }
 
 // Len returns the rune count of the combined text for length-limited outputs.
 func (st *StructuredText) Len() int {
-	if st == nil {
-		return 0
-	}
 	return utf8.RuneCountInString(st.String())
 }
 
 // ArtistRange reports whether the artist field is present, and if so,
 // returns its start position and DL Plus-format length (actual_length - 1).
 func (st *StructuredText) ArtistRange() (start, length int, ok bool) {
-	if st == nil || st.Artist == "" {
+	if st.Artist == "" {
 		return 0, 0, false
 	}
 
-	start = utf8.RuneCountInString(st.Prefix)
-	runeLen := utf8.RuneCountInString(st.Artist)
-
-	return start, runeLen - 1, true
+	return utf8.RuneCountInString(st.Prefix), utf8.RuneCountInString(st.Artist) - 1, true
 }
 
 // TitleRange reports whether the title field is present, and if so,
 // returns its start position and DL Plus-format length (actual_length - 1).
 func (st *StructuredText) TitleRange() (start, length int, ok bool) {
-	if st == nil || st.Title == "" {
+	if st.Title == "" {
 		return 0, 0, false
 	}
 
 	start = utf8.RuneCountInString(st.Prefix)
 	if st.Artist != "" {
-		start += utf8.RuneCountInString(st.Artist)
-		start += utf8.RuneCountInString(st.Separator)
+		start += utf8.RuneCountInString(st.Artist) + utf8.RuneCountInString(st.Separator)
 	}
 
-	runeLen := utf8.RuneCountInString(st.Title)
-
-	return start, runeLen - 1, true
+	return start, utf8.RuneCountInString(st.Title) - 1, true
 }
 
 // HasContent reports whether artist or title contains text.
 func (st *StructuredText) HasContent() bool {
-	return st != nil && (st.Artist != "" || st.Title != "")
+	return st.Artist != "" || st.Title != ""
 }
 
 // IsRunning reports whether both artist and title are present for DL Plus ITEM_RUNNING.
 func (st *StructuredText) IsRunning() bool {
-	return st != nil && st.Artist != "" && st.Title != ""
+	return st.Artist != "" && st.Title != ""
 }

@@ -21,22 +21,18 @@ ARG BUILD_TIME=unknown
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     CGO_ENABLED=0 \
-    GOOS=${TARGETOS:-linux} \
-    GOARCH=${TARGETARCH:-$(go env GOARCH)} \
+    GOOS=${TARGETOS} \
+    GOARCH=${TARGETARCH} \
     go build \
     -trimpath \
-    -buildvcs=false \
     -ldflags="-s -w -buildid= -X zwfm-metadata/utils.Version=${VERSION} -X zwfm-metadata/utils.Commit=${COMMIT} -X 'zwfm-metadata/utils.BuildTime=${BUILD_TIME}'" \
-    -o /runtime/app/zwfm-metadata . && \
-    cp config-example.json /runtime/app/config-example.json
+    -o /runtime/app/zwfm-metadata .
 
 # Chainguard static publishes only :latest (rolling) plus immutable digests; pin via digest in CI for reproducibility.
 # hadolint ignore=DL3007
 FROM cgr.dev/chainguard/static:latest
 
 LABEL org.opencontainers.image.source="https://github.com/oszuidwest/zwfm-metadata"
-LABEL org.opencontainers.image.description="Metadata handling middleware for ZuidWest FM"
-LABEL org.opencontainers.image.licenses="MIT"
 
 # Runtime files run as UID/GID 1000 to match volume permissions from prior alpine-based releases.
 COPY --from=builder --chown=1000:1000 /runtime/app /app
