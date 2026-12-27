@@ -157,7 +157,7 @@ If custom code needs a mutable value, copy it first. Copy `ExpiresAt` separately
 Keep a copy of the v2 configuration and binary until v3 has run successfully. Then:
 
 1. Run `go test ./...`, `go vet ./...`, and `go build` for deployments with custom code.
-2. Start v3 with the production configuration and resolve every validation error before switching traffic. This sends to the real outputs, so change their addresses and file names if v2 is still running.
+2. Start v3 with the production configuration and resolve every validation error before switching traffic. This sends to the real outputs, so change their addresses and file names while v2 is still running, and change them back before you switch.
 3. Confirm the dashboard shows the expected inputs, outputs, delays, and current input selection.
 4. Check that a normal update arrives after `delay` and a fallback after `delay + fallbackDelay`. The expiration check runs once per second, so a fallback can be almost one second later.
 5. While a fallback is waiting, send another update from the current input and confirm that the fallback is cancelled.
