@@ -2,6 +2,7 @@ package web
 
 import (
 	_ "embed"
+	"html"
 )
 
 //go:embed assets/dashboard.css
@@ -11,6 +12,7 @@ var cssContent string
 var jsContent string
 
 func dashboardHTML(stationName, brandColor, version, buildYear string) string {
+	stationName = html.EscapeString(stationName)
 	return `<!DOCTYPE html>
 <html lang="en">
 <head>

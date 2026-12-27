@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -25,6 +26,13 @@ func TestNewServerReturnsBindFailure(t *testing.T) {
 	_, err = NewServer(listener.Addr().(*net.TCPAddr).Port, core.NewMetadataRouter(), "", "#e6007e")
 	if _, ok := errors.AsType[*net.OpError](err); !ok {
 		t.Fatalf("NewServer() error = %v, want bind failure", err)
+	}
+}
+
+func TestDashboardEscapesStationName(t *testing.T) {
+	page := dashboardHTML(`"Zuid" <West>`, "", "", "")
+	if strings.Contains(page, `"Zuid"`) || strings.Contains(page, "<West>") || !strings.Contains(page, "&#34;Zuid&#34; &lt;West&gt;") {
+		t.Error("the station name is not escaped")
 	}
 }
 
