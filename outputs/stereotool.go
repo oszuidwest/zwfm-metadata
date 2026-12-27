@@ -29,13 +29,12 @@ func NewStereoToolOutput(name string, settings config.StereoToolOutputConfig) *S
 	return &StereoToolOutput{OutputBase: core.NewOutputBase(name), settings: settings}
 }
 
-// Send updates Stereo Tool's RDS and streaming metadata fields concurrently because
-// they are independent; a failing field does not stop the other.
+// Send updates Stereo Tool's RDS and streaming metadata concurrently because they are
+// independent; when one fails, the other is still sent.
 func (i *StereoToolOutput) Send(st *core.StructuredText) error {
 	metadata := st.String()
 	var songErr, radioTextErr error
 	var wg sync.WaitGroup
-	// Stereo Tool 10.75 and 11.05 use these metadata field IDs.
 	wg.Go(func() {
 		songErr = i.updateField("6751", "Streaming Output Song", metadata)
 		// The generic plugin build has no Song field.
@@ -45,8 +44,8 @@ func (i *StereoToolOutput) Send(st *core.StructuredText) error {
 		}
 	})
 	wg.Go(func() {
-		// 2 is "Raw RDS characters". With UTF-8, Stereo Tool sends $ and some others with a
-		// wrong code. Stereo Tool 11.05 ignores this field when RadioText is in the same request.
+		// 2 is "Raw RDS characters". From UTF-8, Stereo Tool gives $ and some others a wrong
+		// code. Stereo Tool 11.05 ignores this field in one request with RadioText.
 		radioTextErr = i.updateField("544", "Input character encoding", "2")
 		if radioTextErr == nil {
 			radioTextErr = i.updateField("9985", "FM RDS Radio Text", formatters.EncodeRDS(rdsTextEscaper.Replace(metadata)))
