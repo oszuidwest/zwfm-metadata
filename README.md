@@ -562,7 +562,7 @@ Sends metadata via HTTP GET or POST requests. Supports both GET requests with UR
 ##### Settings
 - `delay` (optional, default: 0) - Number of seconds to delay metadata updates
 - `fallbackDelay` (optional, default: 0) - Extra seconds, on top of `delay`, before switching to a lower-priority input, see [Delays and fallback](#delays-and-fallback)
-- `url` (required) - Target URL (supports Go templates for GET requests)
+- `url` (required) - Target URL (supports Go templates for GET requests). Redirects are not followed: a 3xx response counts as a failed update, so set `url` to the final address
 - `method` (required) - HTTP method: "GET" or "POST"
 - `bearerToken` (optional) - Authorization bearer token
 - `payloadMapping` (optional) - Custom JSON payload structure for POST requests (see [Custom Payload Mapping](#custom-payload-mapping))
