@@ -4,7 +4,6 @@ import (
 	"context"
 	"html"
 	"log/slog"
-	"slices"
 	"sync"
 )
 
@@ -58,6 +57,7 @@ func (b *InputBase) SetMetadata(metadata *Metadata) {
 	}
 
 	b.mu.Lock()
+	defer b.mu.Unlock()
 
 	hasChanged := (b.metadata == nil) != (metadata == nil)
 	if b.metadata != nil && metadata != nil {
@@ -70,14 +70,11 @@ func (b *InputBase) SetMetadata(metadata *Metadata) {
 	b.metadata = metadata
 
 	if !hasChanged {
-		b.mu.Unlock()
 		return
 	}
 
-	subscribers := slices.Clone(b.subscribers)
-	b.mu.Unlock()
-
-	for _, ch := range subscribers {
+	// Notifying under the lock keeps the updates in the order in which they were stored.
+	for _, ch := range b.subscribers {
 		select {
 		case ch <- metadata:
 		default:
