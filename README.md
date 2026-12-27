@@ -835,6 +835,8 @@ The output automatically:
 
 Note: ODR-PadEnc automatically re-reads DL files before each transmission.
 
+The file is created with the first text and keeps its last text after a restart. ODR-PadEnc sends no label while the file is missing.
+
 #### Stereo Tool Output
 
 Updates Stereo Tool's RDS RadioText and streaming song metadata.

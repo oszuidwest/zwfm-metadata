@@ -1,7 +1,6 @@
 package outputs
 
 import (
-	"context"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -19,6 +18,7 @@ const (
 // DLPlusOutput writes DAB/DAB+ Dynamic Label Plus formatted metadata for ODR-PadEnc.
 type DLPlusOutput struct {
 	*core.OutputBase
+	core.PassiveComponent
 	settings    config.DLPlusOutputConfig
 	toggleValue bool // Alternates between true/false to indicate content changes
 }
@@ -75,15 +75,4 @@ func boolToInt(b bool) int {
 		return 1
 	}
 	return 0
-}
-
-// Start creates an empty output file for ODR-PadEnc to monitor.
-func (o *DLPlusOutput) Start(_ context.Context) error {
-	slog.Info("DL Plus output writing to file", "output", o.GetName(), "filename", o.settings.Filename)
-
-	if err := utils.WriteFile(o.settings.Filename, []byte("")); err != nil {
-		return fmt.Errorf("failed to create DL Plus file: %w", err)
-	}
-
-	return nil
 }
