@@ -11,6 +11,15 @@ import (
 
 const maxBodyBytes = 4 << 10
 
+// Without this check, requests can keep using an HTTP/2 connection that was dropped without
+// a close, until the operating system gives up on it. On Linux that takes about 15 minutes.
+func init() {
+	http.DefaultTransport.(*http.Transport).HTTP2 = &http.HTTP2Config{
+		SendPingTimeout: 15 * time.Second,
+		PingTimeout:     5 * time.Second,
+	}
+}
+
 var httpClient = &http.Client{Timeout: 10 * time.Second}
 
 // noRedirectClient returns redirects as is, so the target cannot send the request
