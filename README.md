@@ -80,7 +80,7 @@ The application reads one JSON configuration file:
 
 ### Global Settings
 
-- `webServerPort` (default: 9000) - Port for the web dashboard and API
+- `webServerPort` (default: 9000) - Port for the web dashboard and API. In Docker, keep 9000 and publish another port instead, for example `-p 8080:9000`: the health check of the image always uses port 9000
 - `debug` (default: false) - Enables debug logging
 - `stationName` (default: "ZuidWest FM") - Station name displayed in the dashboard and browser title
 - `brandColor` (default: "#e6007e") - Brand color (hex) used throughout the dashboard UI
@@ -415,6 +415,10 @@ Writes metadata to the filesystem.
 ##### Settings
 - `filename` (required) - Full path to output file
 
+A new file gets mode `0600`, so normally only the user that runs the service can read it. Run the program that reads it as the same user, or create the file beforehand with the permissions you want: an existing file keeps its own mode.
+
+In Docker, use a path in a mounted directory. With the `docker-compose.yml` from this repository that is `/app/output`. To create files there, user 1000 needs write access to `/opt/metadata/output` on the host.
+
 #### URL Output
 
 Sends metadata via HTTP GET with URL templates or POST with JSON payloads.
@@ -628,7 +632,7 @@ Generates DL Plus format for DAB/DAB+ transmission
 ```
 
 ##### Settings
-- `filename` (required) - Full path to output file
+- `filename` (required) - Full path to output file. The file mode and the path in Docker work as for [File Output](#file-output)
 
 ##### Output Format
 Generates ODR-PadEnc compatible DL Plus files with parameter blocks:
