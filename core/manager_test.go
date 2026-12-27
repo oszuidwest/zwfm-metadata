@@ -53,7 +53,7 @@ func (m *mockOutput) waitForSend(timeout time.Duration) (*StructuredText, bool) 
 	case st := <-m.sendChan:
 		return st, true
 	case <-time.After(timeout):
-		return nil, false
+		return &StructuredText{}, false
 	}
 }
 

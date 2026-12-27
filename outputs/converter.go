@@ -24,27 +24,22 @@ type UniversalMetadata struct {
 // ConvertStructuredText uses the formatted title and artist. The song ID, duration and
 // times come from the original metadata.
 func ConvertStructuredText(st *core.StructuredText) *UniversalMetadata {
-	if st == nil {
-		return &UniversalMetadata{UpdatedAt: time.Now()}
+	original := st.Original
+	if original == nil {
+		original = &core.Metadata{UpdatedAt: time.Now()}
 	}
 
-	um := &UniversalMetadata{
+	return &UniversalMetadata{
 		FormattedMetadata: st.String(),
+		SongID:            original.SongID,
 		Title:             st.Title,
 		Artist:            st.Artist,
+		Duration:          original.Duration,
+		UpdatedAt:         original.UpdatedAt,
+		ExpiresAt:         original.ExpiresAt,
 		Source:            st.InputName,
 		SourceType:        st.InputType,
-		UpdatedAt:         time.Now(),
 	}
-
-	if st.Original != nil {
-		um.SongID = st.Original.SongID
-		um.Duration = st.Original.Duration
-		um.UpdatedAt = st.Original.UpdatedAt
-		um.ExpiresAt = st.Original.ExpiresAt
-	}
-
-	return um
 }
 
 // ToTemplateData converts UniversalMetadata to template data for payload mapping.
