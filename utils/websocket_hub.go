@@ -50,6 +50,7 @@ func NewWebSocketHub(name string) *WebSocketHub {
 }
 
 // SetOnConnect sets the callback that provides the initial payload for new connections.
+// The hub holds its lock during the callback, so it must not call the hub.
 func (h *WebSocketHub) SetOnConnect(fn func() any) {
 	h.onConnect = fn
 }
@@ -101,24 +102,21 @@ func (h *WebSocketHub) HandleConnection(w http.ResponseWriter, r *http.Request) 
 		signalDone: cancel,
 	}
 
-	// Enqueue the onConnect payload before registering the client in the map.
-	// This guarantees the initial state is first in the buffer and avoids a
-	// potential deadlock: if the client were already visible to Broadcast,
-	// concurrent broadcasts could fill the send buffer before writePump starts,
-	// causing the blocking send below to hang forever.
+	// Read the state and register the client under one lock. A broadcast in the meantime
+	// waits for the lock and then reaches this client too, after the state.
+	h.mu.Lock()
 	if h.onConnect != nil {
 		if data := h.onConnect(); data != nil {
 			msg, err := json.Marshal(data)
 			if err != nil {
+				h.mu.Unlock()
 				slog.Warn("Failed to marshal initial WebSocket data", "hub", h.name, "error", err)
 				conn.CloseNow() //nolint:errcheck,gosec // Best-effort cleanup on marshal failure
 				return
 			}
-			client.send <- msg
+			client.send <- msg // never waits, because the buffer is still empty
 		}
 	}
-
-	h.mu.Lock()
 	h.clients[conn] = client
 	clientCount := len(h.clients)
 	h.mu.Unlock()

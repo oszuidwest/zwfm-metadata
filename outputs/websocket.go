@@ -21,7 +21,7 @@ type WebSocketOutput struct {
 	core.PassiveComponent
 	settings      config.WebSocketOutputConfig
 	hub           *utils.WebSocketHub
-	current       atomic.Pointer[UniversalMetadata] // replayed to newly connected clients
+	current       atomic.Value // replayed to newly connected clients
 	payloadMapper *PayloadMapper
 }
 
@@ -44,12 +44,7 @@ func NewWebSocketOutput(name string, settings config.WebSocketOutputConfig) (*We
 	}
 
 	output.hub.SetHeartbeat(time.Duration(settings.HeartbeatInterval)*time.Second, heartbeatMessage)
-	output.hub.SetOnConnect(func() any {
-		if current := output.current.Load(); current != nil {
-			return output.payloadMapper.Apply(current)
-		}
-		return nil
-	})
+	output.hub.SetOnConnect(output.current.Load)
 
 	return output, nil
 }
@@ -65,7 +60,8 @@ func (w *WebSocketOutput) Send(st *core.StructuredText) error {
 	msg := ConvertStructuredText(st)
 	msg.Type = "metadata_update"
 
-	w.current.Store(msg)
-	w.hub.Broadcast(w.payloadMapper.Apply(msg))
+	payload := w.payloadMapper.Apply(msg)
+	w.current.Store(payload)
+	w.hub.Broadcast(payload)
 	return nil
 }
