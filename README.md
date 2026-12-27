@@ -839,7 +839,7 @@ Radio Data System formatter (64-character limit)
 
 Smart processing for RDS compliance:
 - **HTML cleaning**: Replaces HTML tags such as `<b>` and `<br>` by a space. A `<` without a closing `>`, as in `AC</DC`, stays. Entities such as `&amp;` are already decoded by the input
-- **RDS character set**: Keeps the characters of the basic RDS character set, except `¤`, and converts the rest to the closest match. Examples:
+- **RDS character set**: Keeps ASCII and the characters that the basic RDS character set has from code `0x80` on, and converts the rest to the closest match. Examples:
   - `BLØF`, `Café`, `Ke$ha` and `€` stay as they are
   - `Ł` → `L`, while `ódź` stays as it is
   - Characters without a match are dropped
