@@ -90,9 +90,9 @@ type outputUpdate struct {
 type outputEntry struct {
 	output       Output
 	spec         OutputSpec
-	lastSent     string // empty before the first send and after a failed one
+	items        map[string]*Metadata // per input, the last item that was not skipped, see usableItem
+	lastSent     string               // empty before the first send and after a failed one
 	currentInput string
-	unsettled    string // input whose text is being sent or failed to arrive, else empty
 	pending      *outputUpdate
 	wake         chan struct{}
 }
@@ -166,7 +166,12 @@ func (mr *MetadataRouter) AddOutput(output Output, spec OutputSpec) error {
 	storedSpec.Inputs = slices.Clone(spec.Inputs)
 	storedSpec.Formatters = slices.Clone(spec.Formatters)
 	storedSpec.FormatterNames = slices.Clone(spec.FormatterNames)
-	mr.outputs[name] = &outputEntry{output: output, spec: storedSpec, wake: make(chan struct{}, 1)}
+	mr.outputs[name] = &outputEntry{
+		output: output,
+		spec:   storedSpec,
+		items:  make(map[string]*Metadata),
+		wake:   make(chan struct{}, 1),
+	}
 	return nil
 }
 
@@ -347,40 +352,49 @@ func (mr *MetadataRouter) handleInputMetadata(ctx context.Context, inputName str
 	}
 }
 
-// scheduleInputChangeUpdates queues changes from the highest-priority available input
-// or a correction from the input whose delivery is still unsettled.
+// scheduleInputChangeUpdates queues changes from the highest-priority available input.
 func (mr *MetadataRouter) scheduleInputChangeUpdates(inputName string, metadata *Metadata) {
 	mr.mu.Lock()
 	defer mr.mu.Unlock()
-
-	rejected := mr.wouldFiltersReject(inputName, metadata)
 
 	for outputName, entry := range mr.outputs {
 		if !slices.Contains(entry.spec.Inputs, inputName) {
 			continue
 		}
 
-		highestPriorityInput, _ := mr.findHighestPriorityInput(entry)
-		if inputName != highestPriorityInput && !mr.corrects(entry, inputName) {
+		// A skipped item leaves any pending update in place, unless the input holds a newer item.
+		if item := mr.usableItem(entry, inputName, metadata); item != metadata && item == mr.currentItem(entry, inputName) {
+			slog.Debug("Skipping update without text for output", "input", inputName, "output", outputName)
 			continue
 		}
 
-		// Rejected metadata leaves any pending update in place.
-		if rejected {
-			slog.Debug("Skipping update due to filter rejection", "input", inputName, "output", outputName)
-			continue
+		// The input can hold a newer item by now, which is then used right away.
+		if highestPriorityInput, item := mr.findHighestPriorityInput(entry); item != nil && highestPriorityInput == inputName {
+			mr.schedule(outputName, entry, inputName, item, "input_change")
 		}
-
-		mr.schedule(outputName, entry, inputName, metadata, "input_change")
 	}
+}
+
+// usableItem returns metadata, or the last item before it when the filters and formatters
+// leave no text of metadata for this output. Such an item is skipped: until its own expiry the
+// earlier item still counts. The caller must hold mr.mu for writing.
+func (mr *MetadataRouter) usableItem(entry *outputEntry, inputName string, metadata *Metadata) *Metadata {
+	if metadata != entry.items[inputName] &&
+		(metadata == nil || metadata.Title == "" || mr.transformMetadataForOutput(entry, metadata, inputName).HasContent()) {
+		entry.items[inputName] = metadata
+	}
+	return entry.items[inputName]
+}
+
+func (mr *MetadataRouter) currentItem(entry *outputEntry, inputName string) *Metadata {
+	return mr.usableItem(entry, inputName, mr.inputs[inputName].input.GetMetadata())
 }
 
 // findHighestPriorityInput returns empty values when no configured input is available.
 func (mr *MetadataRouter) findHighestPriorityInput(entry *outputEntry) (string, *Metadata) {
 	for _, inputName := range entry.spec.Inputs {
-		metadata := mr.inputs[inputName].input.GetMetadata()
-		if metadata.IsAvailable() {
-			return inputName, metadata
+		if item := mr.currentItem(entry, inputName); item.IsAvailable() {
+			return inputName, item
 		}
 	}
 	return "", nil
@@ -422,11 +436,16 @@ func (mr *MetadataRouter) checkForExpirations() {
 	defer mr.mu.Unlock()
 
 	for outputName, entry := range mr.outputs {
-		if mr.retryLapsed(entry.pending) {
+		// Inputs do not notify a new expiry. Note it here, before a skipped item replaces it.
+		for _, inputName := range entry.spec.Inputs {
+			mr.currentItem(entry, inputName)
+		}
+
+		if mr.retryLapsed(entry) {
 			entry.pending = nil
 		}
 
-		if entry.pending != nil || !mr.currentInputNeedsFallback(entry) {
+		if entry.pending != nil || entry.currentInput == "" || entry.items[entry.currentInput].IsAvailable() {
 			continue
 		}
 
@@ -442,38 +461,13 @@ func (mr *MetadataRouter) checkForExpirations() {
 			continue
 		}
 
-		mr.scheduleFallbackUpdate(outputName, entry, fallbackInputName, fallbackMetadata)
+		mr.schedule(outputName, entry, fallbackInputName, fallbackMetadata, fallbackReason)
 	}
 }
 
-func (mr *MetadataRouter) inputAvailable(inputName string) bool {
-	return mr.inputs[inputName].input.GetMetadata().IsAvailable()
-}
-
-// corrects reports whether new metadata of inputName replaces a text of that input that
-// failed to arrive, or that is still being sent and can fail.
-func (mr *MetadataRouter) corrects(entry *outputEntry, inputName string) bool {
-	return entry.unsettled != "" && entry.unsettled == inputName && mr.inputAvailable(inputName) &&
-		(entry.pending == nil || entry.pending.inputName == inputName)
-}
-
-func (mr *MetadataRouter) retryLapsed(update *outputUpdate) bool {
-	return update != nil && update.retryWait > 0 && !mr.inputAvailable(update.inputName)
-}
-
-func (mr *MetadataRouter) currentInputNeedsFallback(entry *outputEntry) bool {
-	return entry.currentInput != "" && !mr.inputAvailable(entry.currentInput)
-}
-
-func (mr *MetadataRouter) scheduleFallbackUpdate(
-	outputName string, entry *outputEntry, inputName string, metadata *Metadata,
-) {
-	st := mr.transformMetadataForOutput(entry, metadata, inputName)
-	if !st.HasContent() {
-		return
-	}
-
-	mr.schedule(outputName, entry, inputName, metadata, fallbackReason)
+func (mr *MetadataRouter) retryLapsed(entry *outputEntry) bool {
+	update := entry.pending
+	return update != nil && update.retryWait > 0 && !mr.currentItem(entry, update.inputName).IsAvailable()
 }
 
 // schedule replaces the pending update. The caller must hold mr.mu for writing.
@@ -538,38 +532,26 @@ func (mr *MetadataRouter) runOutputWorker(ctx context.Context, outputName string
 	}
 }
 
-// claim takes a formatted update from pending and returns its text, unless that need not be sent.
-func (mr *MetadataRouter) claim(
-	entry *outputEntry, update *outputUpdate, st *StructuredText,
-) (formattedText string, ok bool) {
-	formattedText = st.String()
-
+// claim takes a formatted update from pending and reports whether its text has to be sent.
+func (mr *MetadataRouter) claim(entry *outputEntry, update *outputUpdate, formattedText string) bool {
 	mr.mu.Lock()
 	defer mr.mu.Unlock()
 
 	// Preserve a replacement scheduled as the timer fired or during formatting.
 	if entry.pending != update {
-		return "", false
+		return false
 	}
+	lapsed := mr.retryLapsed(entry)
 	entry.pending = nil
 
-	switch {
-	case mr.retryLapsed(update):
-		return "", false
-	case !st.HasContent():
-		// This can have replaced a retry. The old text then stays until this input sends
-		// something new, or is no longer available and the fallback runs.
-		if entry.unsettled != "" {
-			entry.currentInput = update.inputName
-		}
-		return "", false
-	case formattedText == entry.lastSent:
-		entry.currentInput = update.inputName
-		return "", false
+	if lapsed {
+		return false
 	}
-
-	entry.unsettled = update.inputName
-	return formattedText, true
+	if formattedText == entry.lastSent {
+		entry.currentInput = update.inputName
+		return false
+	}
+	return true
 }
 
 // scheduleRetry queues a failed update again, unless a newer one is pending. The wait
@@ -582,9 +564,8 @@ func (mr *MetadataRouter) scheduleRetry(outputName string, entry *outputEntry, f
 	entry.currentInput = failed.inputName
 
 	// The expiration checker can have queued the same fallback again during a slow send.
-	newer := entry.pending != nil && (entry.pending.reason != fallbackReason ||
-		entry.pending.inputName != failed.inputName ||
-		!entry.pending.metadata.sameContent(failed.metadata))
+	newer := entry.pending != nil &&
+		(entry.pending.reason != fallbackReason || entry.pending.inputName != failed.inputName)
 	if mr.stopped || newer {
 		return
 	}
@@ -622,45 +603,30 @@ func applyFilterAction(st *StructuredText, action FilterAction) {
 	}
 }
 
-// applyInputStage applies prefix/suffix and the input filters. The result has no
-// content when the filters rejected the metadata. It reads only specs, which are
-// immutable after Start.
-func (mr *MetadataRouter) applyInputStage(inputName string, metadata *Metadata) *StructuredText {
+// transformMetadataForOutput applies the input's prefix, suffix and filters, then
+// the output's formatters if any text remains. Specs are immutable after Start.
+func (mr *MetadataRouter) transformMetadataForOutput(
+	entry *outputEntry, metadata *Metadata, inputName string,
+) *StructuredText {
 	st := NewStructuredText(metadata)
 	if !st.HasContent() {
 		return st
 	}
 
 	var filters []Filter
-	if entry, exists := mr.inputs[inputName]; exists {
-		st.Prefix = entry.spec.Prefix
-		st.Suffix = entry.spec.Suffix
-		st.InputType = entry.spec.Type
-		filters = entry.spec.Filters
+	if input, exists := mr.inputs[inputName]; exists {
+		st.Prefix = input.spec.Prefix
+		st.Suffix = input.spec.Suffix
+		st.InputType = input.spec.Type
+		filters = input.spec.Filters
 	}
 	st.InputName = inputName
 
 	for _, filter := range filters {
 		applyFilterAction(st, filter.Decide(st))
 		if !st.HasContent() {
-			break
+			return st
 		}
-	}
-
-	return st
-}
-
-// wouldFiltersReject accounts for cumulative field clearing across filters.
-func (mr *MetadataRouter) wouldFiltersReject(inputName string, metadata *Metadata) bool {
-	return metadata == nil || !mr.applyInputStage(inputName, metadata).HasContent()
-}
-
-func (mr *MetadataRouter) transformMetadataForOutput(
-	entry *outputEntry, metadata *Metadata, inputName string,
-) *StructuredText {
-	st := mr.applyInputStage(inputName, metadata)
-	if !st.HasContent() {
-		return st
 	}
 
 	for _, formatter := range entry.spec.Formatters {
@@ -675,15 +641,17 @@ func (mr *MetadataRouter) transformMetadataForOutput(
 func (mr *MetadataRouter) executeUpdate(outputName string, entry *outputEntry, update *outputUpdate) {
 	// A refresh can have given the same text a new expiry since the first attempt.
 	if update.retryWait > 0 {
-		current := mr.inputs[update.inputName].input.GetMetadata()
+		mr.mu.Lock()
+		current := mr.currentItem(entry, update.inputName)
+		mr.mu.Unlock()
 		if current.IsAvailable() && current.sameContent(update.metadata) {
 			update.metadata = current
 		}
 	}
 
 	st := mr.transformMetadataForOutput(entry, update.metadata, update.inputName)
-	formattedText, ok := mr.claim(entry, update, st)
-	if !ok {
+	formattedText := st.String()
+	if !mr.claim(entry, update, formattedText) {
 		return
 	}
 
@@ -702,6 +670,5 @@ func (mr *MetadataRouter) executeUpdate(outputName string, entry *outputEntry, u
 	mr.mu.Lock()
 	entry.lastSent = formattedText
 	entry.currentInput = update.inputName
-	entry.unsettled = ""
 	mr.mu.Unlock()
 }
