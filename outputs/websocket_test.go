@@ -12,6 +12,7 @@ import (
 	"github.com/coder/websocket"
 
 	"zwfm-metadata/config"
+	"zwfm-metadata/core"
 )
 
 func TestNewWebSocketOutputRejectsNegativeHeartbeatInterval(t *testing.T) {
@@ -21,12 +22,12 @@ func TestNewWebSocketOutputRejectsNegativeHeartbeatInterval(t *testing.T) {
 	}
 }
 
-func TestWebSocketOutputSendsUnmappedHeartbeat(t *testing.T) {
+func TestWebSocketOutputSendsMappedUpdatesAndUnmappedHeartbeat(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		output, err := NewWebSocketOutput("ws", config.WebSocketOutputConfig{
 			Path:              "/ws",
 			HeartbeatInterval: 1,
-			PayloadMapping:    map[string]any{"event": "{{.type}}"},
+			PayloadMapping:    map[string]any{"event": "{{.type}} {{.title}}"},
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -34,28 +35,34 @@ func TestWebSocketOutputSendsUnmappedHeartbeat(t *testing.T) {
 		mux := http.NewServeMux()
 		output.RegisterRoutes(mux)
 		client := httptest.NewTestServer(t, mux).Client()
-
-		start := time.Now()
-		conn, _, err := websocket.Dial(t.Context(), "ws://example.com/ws", &websocket.DialOptions{HTTPClient: client}) //nolint:bodyclose // The library closes it
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer conn.CloseNow() //nolint:errcheck // Best-effort cleanup
-
 		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 		defer cancel()
-		msgType, msg, err := conn.Read(ctx)
-		if err != nil {
-			t.Fatal(err)
+		dial := func() *websocket.Conn {
+			conn, _, err := websocket.Dial(ctx, "ws://example.com/ws", &websocket.DialOptions{HTTPClient: client}) //nolint:bodyclose // The library closes it
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = conn.CloseNow() })
+			return conn
 		}
-		if msgType != websocket.MessageText {
-			t.Errorf("message type = %v, want text", msgType)
+		expect := func(conn *websocket.Conn, want string) {
+			t.Helper()
+			msgType, msg, err := conn.Read(ctx)
+			if err != nil || msgType != websocket.MessageText || string(msg) != want {
+				t.Fatalf("message = %v %s, %v, want text %s", msgType, msg, err, want)
+			}
 		}
-		if got := string(msg); got != `{"type":"heartbeat"}` {
-			t.Errorf("message = %s, want {\"type\":\"heartbeat\"}", got)
-		}
+
+		start := time.Now()
+		expect(dial(), `{"type":"heartbeat"}`)
 		if got := time.Since(start); got != time.Second {
 			t.Errorf("heartbeat after %v, want 1s", got)
 		}
+
+		_ = output.Send(&core.StructuredText{Title: "First"})
+		conn := dial()
+		expect(conn, `{"event":"metadata_update First"}`)
+		_ = output.Send(&core.StructuredText{Title: "Second"})
+		expect(conn, `{"event":"metadata_update Second"}`)
 	})
 }

@@ -11,37 +11,35 @@ import (
 	"zwfm-metadata/core"
 )
 
-func TestURLOutput_SendsBearerToken(t *testing.T) {
-	var authorization string
-	var body struct {
-		Title string `json:"title"`
-	}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		authorization = r.Header.Get("Authorization")
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			t.Errorf("decode body: %v", err)
+func TestURLOutput_SendsBearerTokenAndPayload(t *testing.T) {
+	for wantTitle, mapping := range map[string]map[string]any{"Test": nil, "TEST": {"title": "{{.title | upper}}"}} {
+		var authorization string
+		var body map[string]any
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			authorization = r.Header.Get("Authorization")
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Errorf("decode body: %v", err)
+			}
+			w.WriteHeader(http.StatusNoContent)
+		}))
+		t.Cleanup(server.Close)
+
+		output, err := NewURLOutput("test", config.URLOutputConfig{
+			URL:            server.URL,
+			Method:         http.MethodPost,
+			BearerToken:    "secret",
+			PayloadMapping: mapping,
+		})
+		if err != nil {
+			t.Fatal(err)
 		}
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	t.Cleanup(server.Close)
+		if err := output.Send(&core.StructuredText{Title: "Test"}); err != nil {
+			t.Fatal(err)
+		}
 
-	output, err := NewURLOutput("test", config.URLOutputConfig{
-		URL:         server.URL,
-		Method:      http.MethodPost,
-		BearerToken: "secret",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := output.Send(&core.StructuredText{Title: "Test"}); err != nil {
-		t.Fatal(err)
-	}
-
-	if authorization != "Bearer secret" {
-		t.Errorf("Authorization header = %q, want %q", authorization, "Bearer secret")
-	}
-	if body.Title != "Test" {
-		t.Errorf("body title = %q, want %q", body.Title, "Test")
+		if authorization != "Bearer secret" || body["title"] != wantTitle {
+			t.Errorf("authorization = %q, title = %v, want Bearer secret and %s", authorization, body["title"], wantTitle)
+		}
 	}
 }
 

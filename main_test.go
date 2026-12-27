@@ -2,10 +2,12 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 
 	"zwfm-metadata/config"
 	"zwfm-metadata/core"
@@ -109,4 +111,45 @@ func TestLoadConfigRefusesUnknownKeys(t *testing.T) {
 	if _, err := config.LoadConfig(filename); err == nil || !strings.Contains(err.Error(), `unknown field "patern"`) {
 		t.Errorf("LoadConfig() error = %v, want the unknown key", err)
 	}
+}
+
+func TestConfigReachesOutputFile(t *testing.T) {
+	t.Chdir(t.TempDir())
+	const configJSON = `{
+		"inputs": [{
+			"type": "dynamic", "name": "studio", "prefix": "Now: ", "suffix": " (live)",
+			"filters": [{"type": "duration", "minSeconds": 30}, {"type": "pattern", "field": "artist", "pattern": "^Unknown$"}]
+		}],
+		"outputs": [{"type": "file", "name": "file", "inputs": ["studio"], "formatters": ["uppercase"], "settings": {"filename": "new/now.txt"}}]
+	}`
+	if err := os.WriteFile("config.json", []byte(configJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		appConfig, err := config.LoadConfig("config.json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		router := core.NewMetadataRouter()
+		err = errors.Join(setupInput(router, &appConfig.Inputs[0]), setupOutput(router, &appConfig.Outputs[0]), router.Start(t.Context()))
+		if err != nil || appConfig.WebServerPort != 9000 {
+			t.Fatalf("setup error = %v, port = %d, want no error and the default port 9000", err, appConfig.WebServerPort)
+		}
+		if err := router.Start(t.Context()); err == nil {
+			t.Error("second Start() error = nil, want an error")
+		}
+
+		// The pattern clears the artist. The jingle is shorter than minSeconds, so the song stays.
+		input, _ := router.GetInput("studio")
+		studio := input.(*inputs.DynamicInput)
+		song := &core.MetadataRequest{Artist: "Unknown", Title: "Rock &amp; Roll", Duration: "180"}
+		jingle := &core.MetadataRequest{Artist: "Artist", Title: "Jingle", Duration: "5"}
+		if err := errors.Join(studio.UpdateMetadata(song), studio.UpdateMetadata(jingle)); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		if content, err := os.ReadFile("new/now.txt"); err != nil || string(content) != "Now: ROCK & ROLL (live)" {
+			t.Errorf("file = %q, %v, want %q", content, err, "Now: ROCK & ROLL (live)")
+		}
+	})
 }

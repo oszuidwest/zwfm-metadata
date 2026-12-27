@@ -29,6 +29,7 @@ func TestURLInputParseJSON(t *testing.T) {
 		{name: "nested title and expiry", body: `{"now":{"title":" Song\n","expiry":"2026-09-11T12:00:00Z"}}`, jsonKey: "now.title", expiryKey: "now.expiry", wantTitle: "Song", wantExpiry: &wantExpiry, wantOK: true},
 		{name: "number and invalid expiry", body: `{"title":1000000,"expiry":"later"}`, jsonKey: "title", expiryKey: "expiry", wantTitle: "1000000", wantOK: true},
 		{name: "missing title", body: `{}`, jsonKey: "title"},
+		{name: "no JSON", body: `Song`, jsonKey: "title"},
 		{name: "null title", body: `{"title":null}`, jsonKey: "title", wantOK: true},
 		{name: "object as title", body: `{"title":{"text":"Song"}}`, jsonKey: "title"},
 	}

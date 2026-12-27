@@ -180,13 +180,15 @@ func setupTestRouter(t *testing.T, outputDelay int, filters []Filter) (*mockInpu
 	return input, output
 }
 
-func TestAddOutputRejectsUnknownInput(t *testing.T) {
+func TestAddOutputRejectsUnknownAndRepeatedInputs(t *testing.T) {
 	router := NewMetadataRouter()
 	addInput(t, router, newMockInput("input"), InputSpec{})
 
-	err := router.AddOutput(newMockOutput("output"), OutputSpec{Inputs: []string{"missing"}})
-	if err == nil || !strings.Contains(err.Error(), "not found") {
-		t.Fatalf("AddOutput() error = %v, want unknown input error", err)
+	for want, inputs := range map[string][]string{"not found": {"missing"}, "more than once": {"input", "input"}} {
+		err := router.AddOutput(newMockOutput("output"), OutputSpec{Inputs: inputs})
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("AddOutput() with inputs %v: error = %v, want %q", inputs, err, want)
+		}
 	}
 }
 
