@@ -14,9 +14,10 @@ import (
 )
 
 func TestDoOKLimitsErrorResponseBody(t *testing.T) {
+	body := strings.Repeat("x", maxBodyBytes)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusBadGateway)
-		_, _ = w.Write([]byte(strings.Repeat("x", maxBodyBytes*2)))
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(body + "extra"))
 	}))
 	t.Cleanup(server.Close)
 
@@ -24,12 +25,8 @@ func TestDoOKLimitsErrorResponseBody(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = DoOK(req)
-	if err == nil || !strings.Contains(err.Error(), "status 502") {
-		t.Fatalf("DoOK() error = %v, want status 502", err)
-	}
-	if len(err.Error()) > maxBodyBytes+100 {
-		t.Fatalf("DoOK() error length = %d, want bounded response body", len(err.Error()))
+	if err := DoOK(req); err == nil || err.Error() != "status 400: "+body {
+		t.Fatalf("DoOK() error = %v, want status 400 and the first %d bytes of the body", err, maxBodyBytes)
 	}
 }
 

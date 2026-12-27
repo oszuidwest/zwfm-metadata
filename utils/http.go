@@ -39,10 +39,10 @@ func Get(ctx context.Context, rawURL string) (*http.Response, error) {
 func do(req *http.Request) (*http.Response, error) {
 	req.Header.Set("User-Agent", UserAgent())
 	resp, err := httpClient.Do(req) //nolint:gosec // Targets are supplied by the operator.
-	return resp, errors.Unwrap(err) // Do wraps every error in one with the full URL, which can hold a key.
+	return resp, errors.Unwrap(err) // Client.Do always wraps errors in *url.Error, which prints the URL.
 }
 
-// DoOK reports non-2xx responses, redirects included. For a 4xx or 5xx the error has up to 4 KiB of the body.
+// DoOK reports non-2xx responses, redirects included, with up to 4 KiB of the body for 4xx and 5xx.
 func DoOK(req *http.Request) error {
 	resp, err := doStatusOK(req)
 	if err != nil {
@@ -78,7 +78,7 @@ func doStatusOK(req *http.Request) (*http.Response, error) {
 	defer resp.Body.Close() //nolint:errcheck // Best-effort cleanup
 
 	if resp.StatusCode < 400 {
-		// The page of a redirect often shows the new address, key included.
+		// The page of a redirect can show the new URL, with a key in it.
 		return nil, fmt.Errorf("status %d", resp.StatusCode)
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBodyBytes))
@@ -88,7 +88,7 @@ func doStatusOK(req *http.Request) (*http.Response, error) {
 	return nil, fmt.Errorf("status %d: %s", resp.StatusCode, body)
 }
 
-// ValidateHTTPURL accepts absolute HTTP and HTTPS URLs. Its errors leave out the URL, which can hold a key.
+// ValidateHTTPURL accepts absolute HTTP and HTTPS URLs. Its errors leave out the URL, which can have a key.
 func ValidateHTTPURL(rawURL string) error {
 	parsed, err := url.Parse(rawURL)
 	if err != nil {
