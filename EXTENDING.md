@@ -17,12 +17,12 @@ The router also handles expiration and fallback delays. All inputs, outputs, fil
 
 ## Shared rules
 
-- Filters and formatters must not depend on earlier calls. They can run more than once for one update, and for several outputs at the same time.
+- Filters and formatters must not depend on earlier calls, because they can run more than once for one update. They hold up the whole router while they run, so they must not wait for anything.
 - Embed `*core.InputBase` in inputs and `*core.OutputBase` in outputs.
 - Embed `core.PassiveComponent` when a component has no background work.
 - Treat metadata as immutable after calling `InputBase.SetMetadata`. `GetMetadata`, subscribers, and `StructuredText.Original` share pointers.
 - Return constructor errors for invalid configuration.
-- Return delivery errors from `Output.Send`. The router logs the error, treats the text at the destination as unknown, and sends the update again after 1 second. That wait doubles up to 30 seconds and ends when a send succeeds, a newer update arrives, or the input is no longer available. In that last case the output falls back after its usual delays, even if that is the text it showed before. An update can therefore arrive more than once.
+- Return delivery errors from `Output.Send`. The router logs the error and sends the update again, so an update can arrive more than once. See [Delays and fallback](README.md#delays-and-fallback).
 - Use `log/slog` and include the component name as an `input` or `output` field.
 - Use `utils.DoOK` for requests where only success matters. It sets the standard User-Agent, applies the shared timeout, closes the response body, and returns non-2xx responses as errors.
 

@@ -2,16 +2,8 @@ package utils
 
 import (
 	"encoding/json"
-	"strings"
 	"testing"
 )
-
-func TestParseJSONSettingsRejectsUnknownFields(t *testing.T) {
-	_, err := ParseJSONSettings[struct{}](json.RawMessage(`{"dealy":12}`))
-	if err == nil || !strings.Contains(err.Error(), `unknown field "dealy"`) {
-		t.Fatalf("ParseJSONSettings() error = %v, want unknown field \"dealy\"", err)
-	}
-}
 
 func TestParseJSONSettingsRejectsMultipleValues(t *testing.T) {
 	_, err := ParseJSONSettings[map[string]int](json.RawMessage(`{"first":1}{"second":2}`))

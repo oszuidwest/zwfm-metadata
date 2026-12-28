@@ -1,17 +1,22 @@
 package utils
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"sync"
 	"time"
 
 	"github.com/coder/websocket"
 )
+
+// heartbeat is sent as is, without payload mapping.
+var heartbeat = []byte(`{"type":"heartbeat"}`)
 
 type hubClient struct {
 	conn       *websocket.Conn
@@ -25,9 +30,8 @@ type hubClient struct {
 type WebSocketHub struct {
 	name           string
 	clients        map[*websocket.Conn]*hubClient
-	mu             sync.RWMutex
-	onConnect      func() any
-	heartbeat      []byte
+	last           []byte // the last message, which a new client gets first
+	mu             sync.Mutex
 	heartbeatAfter time.Duration
 	pingInterval   time.Duration
 	pongWait       time.Duration
@@ -35,30 +39,19 @@ type WebSocketHub struct {
 	sendBufferSize int
 }
 
-// NewWebSocketHub returns a new WebSocketHub with the given name.
-func NewWebSocketHub(name string) *WebSocketHub {
+// NewWebSocketHub returns a new WebSocketHub with the given name. A client that received
+// nothing for heartbeatAfter gets a heartbeat. Unlike ping frames, browser clients can see
+// it and detect a dead connection. Zero disables the heartbeat.
+func NewWebSocketHub(name string, heartbeatAfter time.Duration) *WebSocketHub {
 	return &WebSocketHub{
 		name:           name,
 		clients:        make(map[*websocket.Conn]*hubClient),
+		heartbeatAfter: heartbeatAfter,
 		pingInterval:   30 * time.Second,
 		pongWait:       60 * time.Second,
 		writeTimeout:   10 * time.Second,
 		sendBufferSize: 256,
 	}
-}
-
-// SetOnConnect sets the callback that provides the initial payload for new connections.
-// The hub holds its lock during the callback, so it must not call the hub.
-func (h *WebSocketHub) SetOnConnect(fn func() any) {
-	h.onConnect = fn
-}
-
-// SetHeartbeat sends msg to a client after it received nothing for the given
-// interval. Unlike ping frames, browser clients can see it and detect a dead
-// connection. A zero interval disables the heartbeat.
-func (h *WebSocketHub) SetHeartbeat(interval time.Duration, msg []byte) {
-	h.heartbeatAfter = interval
-	h.heartbeat = msg
 }
 
 func (h *WebSocketHub) disconnectClient(client *hubClient) {
@@ -100,20 +93,10 @@ func (h *WebSocketHub) HandleConnection(w http.ResponseWriter, r *http.Request) 
 		signalDone: cancel,
 	}
 
-	// Read the state and register the client under one lock. A broadcast in the meantime
-	// waits for the lock and then reaches this client too, after the state.
+	// Under one lock, so that no broadcast falls between the last message and the registration.
 	h.mu.Lock()
-	if h.onConnect != nil {
-		if data := h.onConnect(); data != nil {
-			msg, err := json.Marshal(data)
-			if err != nil {
-				h.mu.Unlock()
-				slog.Warn("Failed to marshal initial WebSocket data", "hub", h.name, "error", err)
-				conn.CloseNow() //nolint:errcheck,gosec // Best-effort cleanup on marshal failure
-				return
-			}
-			client.send <- msg // never waits, because the buffer is still empty
-		}
+	if h.last != nil {
+		client.send <- h.last // never waits, because the buffer is still empty
 	}
 	h.clients[conn] = client
 	clientCount := len(h.clients)
@@ -133,38 +116,26 @@ func (h *WebSocketHub) writePump(client *hubClient) {
 	defer pings.Stop()
 	defer h.disconnectClient(client)
 
-	// Without a heartbeat the nil channel never fires.
-	var idle *time.Timer
-	var heartbeats <-chan time.Time
-	if h.heartbeatAfter > 0 {
-		idle = time.NewTimer(h.heartbeatAfter)
-		defer idle.Stop()
-		heartbeats = idle.C
-	}
+	heartbeatAfter := cmp.Or(h.heartbeatAfter, math.MaxInt64) // zero means never
+	idle := time.NewTimer(heartbeatAfter)
+	defer idle.Stop()
 
 	for {
+		msg := heartbeat
 		select {
-		case msg := <-client.send:
-			if !h.writeText(client, msg) {
-				return
-			}
-			if idle != nil {
-				idle.Reset(h.heartbeatAfter)
-			}
-
-		case <-heartbeats:
-			if !h.writeText(client, h.heartbeat) {
-				return
-			}
-			idle.Reset(h.heartbeatAfter)
-
+		case msg = <-client.send:
+		case <-idle.C:
 		case <-client.done:
 			return
-
 		case <-pings.C:
 			// Ping waits for the pong, which must not hold up messages.
 			go h.ping(client)
+			continue
 		}
+		if !h.writeText(client, msg) {
+			return
+		}
+		idle.Reset(heartbeatAfter)
 	}
 }
 
@@ -212,7 +183,8 @@ func (h *WebSocketHub) readPump(client *hubClient) {
 	}
 }
 
-// Broadcast serializes data once and sends it to all connected clients.
+// Broadcast serializes data once and sends it to all connected clients, and to every new
+// client until the next broadcast.
 func (h *WebSocketHub) Broadcast(data any) {
 	msg, err := json.Marshal(data)
 	if err != nil {
@@ -226,10 +198,11 @@ func (h *WebSocketHub) Broadcast(data any) {
 // buffer. Clients that cannot keep up (full send buffer) are disconnected.
 func (h *WebSocketHub) BroadcastMessage(msg []byte) {
 	// Sends are non-blocking and disconnects happen in writePump, so holding the
-	// read lock for the whole loop cannot deadlock.
-	h.mu.RLock()
-	defer h.mu.RUnlock()
+	// lock for the whole loop cannot deadlock.
+	h.mu.Lock()
+	defer h.mu.Unlock()
 
+	h.last = msg
 	for _, client := range h.clients {
 		select {
 		case client.send <- msg:
@@ -244,11 +217,4 @@ func (h *WebSocketHub) BroadcastMessage(msg []byte) {
 			}
 		}
 	}
-}
-
-// ClientCount returns the number of connected clients.
-func (h *WebSocketHub) ClientCount() int {
-	h.mu.RLock()
-	defer h.mu.RUnlock()
-	return len(h.clients)
 }

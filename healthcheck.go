@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"time"
 
@@ -15,16 +14,9 @@ func runHealthcheck(ctx context.Context, targetURL string) error {
 	reqCtx, cancel := context.WithTimeout(ctx, healthcheckTimeout)
 	defer cancel()
 
-	resp, err := utils.Get(reqCtx, targetURL)
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, targetURL, http.NoBody)
 	if err != nil {
-		return fmt.Errorf("execute healthcheck request: %w", err)
+		return err
 	}
-	defer resp.Body.Close() //nolint:errcheck // Healthcheck response close errors do not affect readiness.
-
-	// utils.Get does not follow redirects, so a 3xx says nothing about the target.
-	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		return fmt.Errorf("healthcheck returned status %s", resp.Status)
-	}
-
-	return nil
+	return utils.DoOK(req)
 }

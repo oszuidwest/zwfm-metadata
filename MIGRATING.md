@@ -144,7 +144,7 @@ Handle these errors during startup. They report invalid expiration types, respon
 
 `utils.Do` was removed. Use `utils.DoOK` when only a successful response matters; it closes the body and returns non-2xx responses as errors. Use `utils.Get` when the caller needs to inspect a GET response, and close its body. `utils.Get` no longer follows redirects.
 
-`WebSocketHub.SetOnDisconnect` was removed in v3.2.2.
+`WebSocketHub.SetOnDisconnect` was removed in v3.2.2. The hub now sends its last broadcast to every new client, so `SetOnConnect` and `ClientCount` were removed too. `NewWebSocketHub` takes the heartbeat interval as its second argument, and zero turns the heartbeat off.
 
 ### Shared metadata
 

@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"sync/atomic"
 	"time"
 
 	"zwfm-metadata/config"
@@ -12,16 +11,12 @@ import (
 	"zwfm-metadata/utils"
 )
 
-// heartbeatMessage is sent as is, without payload mapping.
-var heartbeatMessage = []byte(`{"type":"heartbeat"}`)
-
 // WebSocketOutput broadcasts metadata to connected WebSocket clients in real-time.
 type WebSocketOutput struct {
 	*core.OutputBase
 	core.PassiveComponent
 	settings      config.WebSocketOutputConfig
 	hub           *utils.WebSocketHub
-	current       atomic.Value // replayed to newly connected clients
 	payloadMapper *PayloadMapper
 }
 
@@ -36,17 +31,12 @@ func NewWebSocketOutput(name string, settings config.WebSocketOutputConfig) (*We
 		return nil, err
 	}
 
-	output := &WebSocketOutput{
+	return &WebSocketOutput{
 		OutputBase:    core.NewOutputBase(name),
 		settings:      settings,
-		hub:           utils.NewWebSocketHub(name),
+		hub:           utils.NewWebSocketHub(name, time.Duration(settings.HeartbeatInterval)*time.Second),
 		payloadMapper: mapper,
-	}
-
-	output.hub.SetHeartbeat(time.Duration(settings.HeartbeatInterval)*time.Second, heartbeatMessage)
-	output.hub.SetOnConnect(output.current.Load)
-
-	return output, nil
+	}, nil
 }
 
 // RegisterRoutes registers the WebSocket endpoint on the server mux.
@@ -60,8 +50,6 @@ func (w *WebSocketOutput) Send(st *core.StructuredText) error {
 	msg := ConvertStructuredText(st)
 	msg.Type = "metadata_update"
 
-	payload := w.payloadMapper.Apply(msg)
-	w.current.Store(payload)
-	w.hub.Broadcast(payload)
+	w.hub.Broadcast(w.payloadMapper.Apply(msg))
 	return nil
 }
