@@ -54,18 +54,13 @@ func NewServer(port int, router *core.MetadataRouter, stationName, brandColor st
 		return nil, err
 	}
 
-	s := &Server{
+	return &Server{
 		listener:      listener,
 		router:        router,
-		dashboardHub:  utils.NewWebSocketHub("dashboard"),
+		dashboardHub:  utils.NewWebSocketHub("dashboard", dashboardHeartbeat),
 		dashboardPage: []byte(dashboardHTML(stationName, brandColor, utils.Version, utils.GetBuildYear())),
 		assets:        assets,
-	}
-
-	s.dashboardHub.SetOnConnect(s.getDashboardData)
-	s.dashboardHub.SetHeartbeat(dashboardHeartbeat, []byte(`{"type":"heartbeat"}`))
-
-	return s, nil
+	}, nil
 }
 
 // Start serves HTTP until ctx is canceled or the server fails.
@@ -179,13 +174,6 @@ func serveAsset(a asset) http.HandlerFunc {
 	}
 }
 
-func (s *Server) getDashboardData() any {
-	return dashboardData{
-		Inputs:  s.router.GetInputStatus(),
-		Outputs: s.router.GetOutputStatus(),
-	}
-}
-
 // startPeriodicDashboardUpdates broadcasts only changed dashboard state.
 func (s *Server) startPeriodicDashboardUpdates(ctx context.Context) {
 	ticks := time.NewTicker(time.Second)
@@ -193,24 +181,21 @@ func (s *Server) startPeriodicDashboardUpdates(ctx context.Context) {
 
 	var lastSent []byte
 	for {
+		msg, err := json.Marshal(dashboardData{
+			Inputs:  s.router.GetInputStatus(),
+			Outputs: s.router.GetOutputStatus(),
+		})
+		if err != nil {
+			slog.Error("Failed to marshal dashboard data", "error", err)
+		} else if !bytes.Equal(msg, lastSent) {
+			lastSent = msg
+			s.dashboardHub.BroadcastMessage(msg)
+		}
+
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticks.C:
-			if s.dashboardHub.ClientCount() == 0 {
-				continue
-			}
-
-			msg, err := json.Marshal(s.getDashboardData())
-			if err != nil {
-				slog.Error("Failed to marshal dashboard data", "error", err)
-				continue
-			}
-			if bytes.Equal(msg, lastSent) {
-				continue
-			}
-			lastSent = msg
-			s.dashboardHub.BroadcastMessage(msg)
 		}
 	}
 }

@@ -105,6 +105,7 @@ func TestIdleDashboardGetsHeartbeatWellWithinSilenceTimeout(t *testing.T) {
 		// The page may miss one heartbeat without dropping the connection.
 		ctx, cancel := context.WithTimeout(t.Context(), silenceTimeout/2)
 		defer cancel()
+		go server.startPeriodicDashboardUpdates(ctx)
 		conn, _, err := websocket.Dial(ctx, "ws://example.com", &websocket.DialOptions{HTTPClient: client}) //nolint:bodyclose // The library closes it
 		if err != nil {
 			t.Fatal(err)

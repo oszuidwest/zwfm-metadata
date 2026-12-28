@@ -20,20 +20,12 @@ import (
 
 func TestWebSocketHubSendsMessagesInOrder(t *testing.T) {
 	const broadcasts = 250 // fits in the send buffer, so the client is never too slow
-	hub := NewWebSocketHub("test")
+	hub := NewWebSocketHub("test", 0)
 	hub.pingInterval = 5 * time.Millisecond
+	hub.Broadcast(map[string]int{"id": 0})
 	var sends sync.WaitGroup
-	hub.SetOnConnect(func() any {
-		sends.Go(func() { hub.Broadcast(map[string]int{"id": 1}) })
-		time.Sleep(50 * time.Millisecond) // gives the broadcast time to reach the lock
-		return map[string]int{"id": 0}
-	})
-	conn := dialTestWebSocket(t, hub.HandleConnection, nil)
-	waitForClientCount(t, hub, 1, time.Second)
-	sends.Wait()
-
 	sends.Go(func() {
-		for i := 2; i <= broadcasts; i++ {
+		for i := 1; i <= broadcasts; i++ {
 			hub.Broadcast(map[string]int{"id": i})
 			if i%20 == 0 {
 				time.Sleep(2 * time.Millisecond) // lets pings fall between the messages
@@ -42,36 +34,35 @@ func TestWebSocketHubSendsMessagesInOrder(t *testing.T) {
 	})
 	defer sends.Wait()
 
+	// The client connects between two broadcasts: it gets the last one and then all that follow.
+	conn := dialTestWebSocket(t, hub.HandleConnection, nil)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	for i := range broadcasts + 1 {
-		if got := readMessage(t, ctx, conn)["id"]; got != float64(i) {
-			t.Fatalf("message %d has id %v", i, got)
+	first := readMessage(t, ctx, conn)["id"].(float64)
+	for want := first + 1; want <= broadcasts; want++ {
+		if got := readMessage(t, ctx, conn)["id"]; got != want {
+			t.Fatalf("id = %v, want %v", got, want)
 		}
 	}
-	if got := hub.ClientCount(); got != 1 {
-		t.Fatalf("ClientCount() = %d, want 1", got)
-	}
+	waitForClientCount(t, hub, 1, time.Second)
 }
 
-func TestWebSocketHubCloseDuringOnConnectRemovesClient(t *testing.T) {
-	hub := NewWebSocketHub("test")
+func TestWebSocketHubCloseBeforeRegistrationRemovesClient(t *testing.T) {
+	hub := NewWebSocketHub("test", 0)
 	handler, done := trackHandler(hub)
-	client := make(chan *websocket.Conn, 1)
-	hub.SetOnConnect(func() any {
-		if err := (<-client).CloseNow(); err != nil {
-			t.Errorf("CloseNow() error = %v", err)
-		}
-		return "old"
-	})
+	hub.Broadcast("old")
 
-	client <- dialTestWebSocket(t, handler, nil)
+	hub.mu.Lock()
+	if err := dialTestWebSocket(t, handler, nil).CloseNow(); err != nil {
+		t.Errorf("CloseNow() error = %v", err)
+	}
+	hub.mu.Unlock()
 	waitForHandler(t, done, time.Second)
 	waitForClientCount(t, hub, 0, time.Second)
 }
 
 func TestWebSocketHubSlowClientDisconnected(t *testing.T) {
-	hub := NewWebSocketHub("test")
+	hub := NewWebSocketHub("test", 0)
 	hub.sendBufferSize = 2
 	logs := captureLogs(t)
 	handler, handlerDone := trackHandler(hub)
@@ -81,11 +72,11 @@ func TestWebSocketHubSlowClientDisconnected(t *testing.T) {
 	waitForClientCount(t, hub, 1, time.Second)
 
 	var hubConn *websocket.Conn
-	hub.mu.RLock()
+	hub.mu.Lock()
 	for conn := range hub.clients {
 		hubConn = conn
 	}
-	hub.mu.RUnlock()
+	hub.mu.Unlock()
 
 	// An open message writer holds up writePump, so the small send buffer fills
 	// up and Broadcast detects the slow client.
@@ -113,7 +104,7 @@ func TestWebSocketHubSlowClientDisconnected(t *testing.T) {
 }
 
 func TestWebSocketHubClientInitiatedClose(t *testing.T) {
-	hub := NewWebSocketHub("test")
+	hub := NewWebSocketHub("test", 0)
 
 	conn := dialTestWebSocket(t, hub.HandleConnection, nil)
 
@@ -127,7 +118,7 @@ func TestWebSocketHubClientInitiatedClose(t *testing.T) {
 }
 
 func TestWebSocketHubBroadcastMarshalFailure(t *testing.T) {
-	hub := NewWebSocketHub("test")
+	hub := NewWebSocketHub("test", 0)
 
 	conn := dialTestWebSocket(t, hub.HandleConnection, nil)
 
@@ -145,32 +136,9 @@ func TestWebSocketHubBroadcastMarshalFailure(t *testing.T) {
 	}
 }
 
-func TestWebSocketHubOnConnectMarshalFailureRemovesClient(t *testing.T) {
-	hub := NewWebSocketHub("test")
-
-	hub.SetOnConnect(func() any {
-		return make(chan int)
-	})
-
-	conn := dialTestWebSocket(t, hub.HandleConnection, nil)
-
-	// The marshal failure in HandleConnection closes the connection
-	// before registration, so the client never appears in the map.
-	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
-	defer cancel()
-	if _, _, err := conn.Read(ctx); err == nil || ctx.Err() != nil {
-		t.Fatalf("Read() error = %v, want a closed connection", err)
-	}
-
-	if got := hub.ClientCount(); got != 0 {
-		t.Fatalf("ClientCount() = %d after onConnect marshal failure, want 0", got)
-	}
-}
-
 func TestWebSocketHubSendsHeartbeatOnlyWhenIdle(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		hub := NewWebSocketHub("test")
-		hub.SetHeartbeat(10*time.Second, []byte(`"heartbeat"`))
+		hub := NewWebSocketHub("test", 10*time.Second)
 
 		conn := dialTestWebSocket(t, hub.HandleConnection, nil)
 
@@ -182,7 +150,7 @@ func TestWebSocketHubSendsHeartbeatOnlyWhenIdle(t *testing.T) {
 
 		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 		defer cancel()
-		for _, want := range []string{`"busy" 6s`, `"busy" 12s`, `"busy" 18s`, `"heartbeat" 28s`, `"heartbeat" 38s`} {
+		for _, want := range []string{`"busy" 6s`, `"busy" 12s`, `"busy" 18s`, `{"type":"heartbeat"} 28s`, `{"type":"heartbeat"} 38s`} {
 			_, msg, err := conn.Read(ctx)
 			if err != nil {
 				t.Fatalf("Read() error = %v", err)
@@ -214,7 +182,7 @@ func TestWebSocketHubCountsDeadlineFromLastPong(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				hub := NewWebSocketHub("test")
+				hub := NewWebSocketHub("test", 0)
 				server := httptest.NewTestServer(t, http.HandlerFunc(hub.HandleConnection))
 				r := httptest.NewRequest(http.MethodGet, "http://example.com/", http.NoBody)
 				r.RequestURI = ""
@@ -247,7 +215,7 @@ func TestWebSocketHubCountsDeadlineFromLastPong(t *testing.T) {
 }
 
 func TestWebSocketHubPendingPongDoesNotHoldUpMessages(t *testing.T) {
-	hub := NewWebSocketHub("test")
+	hub := NewWebSocketHub("test", 0)
 	hub.pingInterval = 20 * time.Millisecond
 
 	conn := dialTestWebSocket(t, hub.HandleConnection, &websocket.DialOptions{
@@ -264,7 +232,7 @@ func TestWebSocketHubPendingPongDoesNotHoldUpMessages(t *testing.T) {
 }
 
 func TestWebSocketHubDropsClientOnWriteTimeout(t *testing.T) {
-	hub := NewWebSocketHub("test")
+	hub := NewWebSocketHub("test", 0)
 	hub.writeTimeout = 50 * time.Millisecond
 
 	// The in-memory network has no buffer limit, so this needs a real socket.
@@ -284,7 +252,7 @@ func TestWebSocketHubDropsClientOnWriteTimeout(t *testing.T) {
 }
 
 func TestWebSocketHubDiscardsClientMessages(t *testing.T) {
-	hub := NewWebSocketHub("test")
+	hub := NewWebSocketHub("test", 0)
 
 	conn := dialTestWebSocket(t, hub.HandleConnection, nil)
 
@@ -302,7 +270,7 @@ func TestWebSocketHubDiscardsClientMessages(t *testing.T) {
 }
 
 func TestWebSocketHubAcceptsAnyOrigin(t *testing.T) {
-	hub := NewWebSocketHub("test")
+	hub := NewWebSocketHub("test", 0)
 
 	dialTestWebSocket(t, hub.HandleConnection, &websocket.DialOptions{
 		HTTPHeader: http.Header{"Origin": {"https://other.example"}},
@@ -310,7 +278,7 @@ func TestWebSocketHubAcceptsAnyOrigin(t *testing.T) {
 }
 
 func TestWebSocketHubLimitsUpgradeErrorLog(t *testing.T) {
-	hub := NewWebSocketHub("test")
+	hub := NewWebSocketHub("test", 0)
 	logs := captureLogs(t)
 
 	r := httptest.NewRequest(http.MethodGet, "/", http.NoBody)
@@ -385,13 +353,13 @@ func readMessage(t *testing.T, ctx context.Context, conn *websocket.Conn) map[st
 func waitForClientCount(t *testing.T, hub *WebSocketHub, want int, timeout time.Duration) {
 	t.Helper()
 
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		if got := hub.ClientCount(); got == want {
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
+	got := -1
+	for deadline := time.Now().Add(timeout); got != want && time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		hub.mu.Lock()
+		got = len(hub.clients)
+		hub.mu.Unlock()
 	}
-
-	t.Fatalf("timed out waiting for ClientCount() == %d, got %d", want, hub.ClientCount())
+	if got != want {
+		t.Fatalf("timed out waiting for %d clients, got %d", want, got)
+	}
 }
