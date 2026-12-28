@@ -450,28 +450,39 @@ func (mr *MetadataRouter) runOutputWorker(ctx context.Context, outputName string
 			return
 		case <-entry.wake:
 		case <-ready:
-			mr.executeUpdate(ctx, outputName, entry, pending)
+			mr.executeUpdate(outputName, entry, pending)
 		}
 	}
 }
 
-// claim takes a formatted update from pending and reports whether its text has to be sent.
-func (mr *MetadataRouter) claim(ctx context.Context, entry *outputEntry, update *outputUpdate, formattedText string) bool {
+// claim takes update from pending and formats it. It returns nil if there is nothing to send.
+func (mr *MetadataRouter) claim(entry *outputEntry, update *outputUpdate) *StructuredText {
 	mr.mu.Lock()
 	defer mr.mu.Unlock()
 
-	// Preserve a replacement scheduled as the timer fired or during formatting.
-	if ctx.Err() != nil || entry.pending != update {
-		return false
+	// Preserve a replacement scheduled as the timer fired.
+	if entry.pending != update {
+		return nil
 	}
 	entry.pending = nil
 
-	// A retry ends with its item.
-	if update.retryWait > 0 && !mr.currentItem(entry, update.inputName).IsAvailable() {
-		return false
+	if update.retryWait > 0 {
+		current := mr.currentItem(entry, update.inputName)
+		if !current.IsAvailable() {
+			return nil // a retry ends with its item
+		}
+		// A refresh can have given the same text a new expiry since the first attempt.
+		if current.sameContent(update.metadata) {
+			update.metadata = current
+		}
 	}
+
 	entry.currentInput = update.inputName
-	return formattedText != entry.lastSent
+	st := mr.transformMetadataForOutput(entry, update.metadata, update.inputName)
+	if st.String() == entry.lastSent {
+		return nil
+	}
+	return st
 }
 
 // scheduleRetry queues a failed update again, unless a newer one is pending. The wait
@@ -545,22 +556,12 @@ func (mr *MetadataRouter) transformMetadataForOutput(
 
 // executeUpdate sends changed text and records it once it is delivered. A failed send is
 // scheduled again.
-func (mr *MetadataRouter) executeUpdate(ctx context.Context, outputName string, entry *outputEntry, update *outputUpdate) {
-	// A refresh can have given the same text a new expiry since the first attempt.
-	if update.retryWait > 0 {
-		mr.mu.Lock()
-		current := mr.currentItem(entry, update.inputName)
-		mr.mu.Unlock()
-		if current.IsAvailable() && current.sameContent(update.metadata) {
-			update.metadata = current
-		}
-	}
-
-	st := mr.transformMetadataForOutput(entry, update.metadata, update.inputName)
-	formattedText := st.String()
-	if !mr.claim(ctx, entry, update, formattedText) {
+func (mr *MetadataRouter) executeUpdate(outputName string, entry *outputEntry, update *outputUpdate) {
+	st := mr.claim(entry, update)
+	if st == nil {
 		return
 	}
+	formattedText := st.String()
 
 	slog.Debug("Executing update for output",
 		"update_type", update.reason,

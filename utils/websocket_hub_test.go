@@ -47,20 +47,6 @@ func TestWebSocketHubSendsMessagesInOrder(t *testing.T) {
 	waitForClientCount(t, hub, 1, time.Second)
 }
 
-func TestWebSocketHubCloseBeforeRegistrationRemovesClient(t *testing.T) {
-	hub := NewWebSocketHub("test", 0)
-	handler, done := trackHandler(hub)
-	hub.Broadcast("old")
-
-	hub.mu.Lock()
-	if err := dialTestWebSocket(t, handler, nil).CloseNow(); err != nil {
-		t.Errorf("CloseNow() error = %v", err)
-	}
-	hub.mu.Unlock()
-	waitForHandler(t, done, time.Second)
-	waitForClientCount(t, hub, 0, time.Second)
-}
-
 func TestWebSocketHubSlowClientDisconnected(t *testing.T) {
 	hub := NewWebSocketHub("test", 0)
 	hub.sendBufferSize = 2

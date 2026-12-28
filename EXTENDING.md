@@ -17,7 +17,7 @@ The router also handles expiration and fallback delays. All inputs, outputs, fil
 
 ## Shared rules
 
-- Filters and formatters must not depend on earlier calls. They can run more than once for one update, and for several outputs at the same time.
+- Filters and formatters must not depend on earlier calls, because they can run more than once for one update. They hold up the whole router while they run, so they must not wait for anything.
 - Embed `*core.InputBase` in inputs and `*core.OutputBase` in outputs.
 - Embed `core.PassiveComponent` when a component has no background work.
 - Treat metadata as immutable after calling `InputBase.SetMetadata`. `GetMetadata`, subscribers, and `StructuredText.Original` share pointers.

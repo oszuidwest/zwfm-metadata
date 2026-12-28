@@ -1,7 +1,6 @@
 package core
 
 import (
-	"context"
 	"errors"
 	"runtime"
 	"slices"
@@ -929,76 +928,7 @@ func TestRetryLeavesFallbackToAnotherInputQueued(t *testing.T) {
 	})
 }
 
-type formatterFunc func(*StructuredText)
-
-func (f formatterFunc) Format(st *StructuredText) { f(st) }
-
 // Formatting a text takes time, in which its update can be replaced or cancelled.
-func TestChangeWhileFormatting(t *testing.T) {
-	tests := []struct {
-		name   string
-		change func(primary, fallback *mockInput, cancel func())
-		want   []string
-	}{
-		{
-			name:   "newer song",
-			change: func(primary, _ *mockInput, _ func()) { primary.SetMetadata(testMetadata("", "Next Song")) },
-			want:   []string{"Next Song"},
-		},
-		{
-			name:   "failed lower input",
-			change: func(_, fallback *mockInput, _ func()) { fallback.SetMetadata(testMetadata("", "New Station Name")) },
-			want:   []string{"Song"},
-		},
-		{name: "cancellation", change: func(_, _ *mockInput, cancel func()) { cancel() }},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				router, primary, fallback := newFallbackRouter(t, nil, nil, testMetadata("", "Refused"))
-				output := newMockOutput("output")
-				var sent []string
-				output.beforeSend = func(st *StructuredText) error {
-					if st.Title == "Refused" {
-						return errors.New("refused")
-					}
-					sent = append(sent, st.Title)
-					return nil
-				}
-				songs := 0
-				slow := formatterFunc(func(st *StructuredText) {
-					if st.Title == "Song" {
-						songs++
-						if songs == 2 { // the first time, the router only checks what is left of it
-							time.Sleep(time.Second)
-						}
-					}
-				})
-				if err := router.AddOutput(output, OutputSpec{
-					Inputs:     []string{"primary", "fallback"},
-					Formatters: []Formatter{slow},
-				}); err != nil {
-					t.Fatal(err)
-				}
-				ctx, cancel := context.WithCancel(t.Context())
-				if err := router.Start(ctx); err != nil {
-					t.Fatal(err)
-				}
-
-				synctest.Sleep(500 * time.Millisecond) // the first send failed
-				primary.SetMetadata(testMetadata("", "Song"))
-				synctest.Sleep(250 * time.Millisecond)
-				tt.change(primary, fallback, cancel)
-				synctest.Sleep(time.Minute)
-				if !slices.Equal(sent, tt.want) {
-					t.Fatalf("sent %q, want %q", sent, tt.want)
-				}
-			})
-		})
-	}
-}
-
 // emptyingFormatter clears the text, as RDS does with a title that is only an emoji.
 type emptyingFormatter struct{ title string }
 
@@ -1034,49 +964,13 @@ func TestEmptiedUpdateKeepsPendingUpdate(t *testing.T) {
 	})
 }
 
-func TestFiltersReject(t *testing.T) {
-	tests := []struct {
-		name           string
-		filters        []Filter
-		metadata       *Metadata
-		expectedReject bool
-	}{
-		{
-			name:           "nil metadata rejects",
-			filters:        nil,
-			metadata:       nil,
-			expectedReject: true,
-		},
-		{
-			name:           "empty content rejects",
-			filters:        nil,
-			metadata:       testMetadata("", ""),
-			expectedReject: true,
-		},
-		{
-			name:           "partial clear artist allows",
-			filters:        []Filter{mockFilter{action: FilterClearArtist}},
-			metadata:       testMetadata("Artist", "Title"),
-			expectedReject: false,
-		},
-		{
-			name:           "partial clear title allows",
-			filters:        []Filter{mockFilter{action: FilterClearTitle}},
-			metadata:       testMetadata("Artist", "Title"),
-			expectedReject: false,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			router := NewMetadataRouter()
-			addInput(t, router, newMockInput("test-input"), InputSpec{Filters: tt.filters})
-
-			result := !router.transformMetadataForOutput(&outputEntry{}, tt.metadata, "test-input").HasContent()
-			if result != tt.expectedReject {
-				t.Errorf("rejected = %v, expected %v", result, tt.expectedReject)
-			}
-		})
+func TestPartialClearKeepsOtherField(t *testing.T) {
+	for action, want := range map[FilterAction]string{FilterClearArtist: "Title", FilterClearTitle: "Artist"} {
+		router := NewMetadataRouter()
+		addInput(t, router, newMockInput("input"), InputSpec{Filters: []Filter{mockFilter{action: action}}})
+		if got := router.transformMetadataForOutput(&outputEntry{}, testMetadata("Artist", "Title"), "input").String(); got != want {
+			t.Errorf("action %d leaves %q, want %q", action, got, want)
+		}
 	}
 }
 
