@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"errors"
 	"runtime"
 	"slices"
@@ -928,7 +929,37 @@ func TestRetryLeavesFallbackToAnotherInputQueued(t *testing.T) {
 	})
 }
 
-// Formatting a text takes time, in which its update can be replaced or cancelled.
+func TestCancellationDuringSlowSendStopsNextUpdate(t *testing.T) {
+	// The next update and the cancellation wait together, so a wrong choice shows only at times.
+	for range 20 {
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			router := NewMetadataRouter()
+			input := newMockInput("input")
+			input.SetMetadata(testMetadata("", "Song"))
+			addInput(t, router, input, InputSpec{})
+			output := newMockOutput("output")
+			output.beforeSend = func(*StructuredText) error {
+				time.Sleep(time.Second)
+				return nil
+			}
+			if err := router.AddOutput(output, OutputSpec{Inputs: []string{"input"}}); err != nil {
+				t.Fatalf("AddOutput failed: %v", err)
+			}
+			if err := router.Start(ctx); err != nil {
+				t.Fatalf("Start failed: %v", err)
+			}
+			synctest.Wait()
+
+			input.SetMetadata(testMetadata("", "Next Song"))
+			synctest.Wait()
+			cancel()
+			expectSent(t, output, "Song")
+			expectNoSend(t, output, time.Hour)
+		})
+	}
+}
+
 // emptyingFormatter clears the text, as RDS does with a title that is only an emoji.
 type emptyingFormatter struct{ title string }
 

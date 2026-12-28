@@ -88,7 +88,6 @@ type outputEntry struct {
 	output       Output
 	spec         OutputSpec
 	items        map[string]*Metadata // per input, the last item that was not skipped, see usableItem
-	lastSent     string               // empty before the first send and after a failed one
 	currentInput string               // of the last update taken from pending
 	pending      *outputUpdate
 	wake         chan struct{}
@@ -436,7 +435,9 @@ func (mr *MetadataRouter) schedule(
 // runOutputWorker serializes sends. Cancellation drops pending work but cannot
 // interrupt an active Send.
 func (mr *MetadataRouter) runOutputWorker(ctx context.Context, outputName string, entry *outputEntry) {
-	for {
+	lastSent := "" // also empty after a failed send
+	// A slow send can end after the cancellation, with the next update already due.
+	for ctx.Err() == nil {
 		mr.mu.RLock()
 		pending := entry.pending
 		mr.mu.RUnlock()
@@ -449,13 +450,37 @@ func (mr *MetadataRouter) runOutputWorker(ctx context.Context, outputName string
 		case <-ctx.Done():
 			return
 		case <-entry.wake:
+			continue
 		case <-ready:
-			mr.executeUpdate(outputName, entry, pending)
 		}
+
+		st := mr.claim(entry, pending)
+		if st == nil {
+			continue
+		}
+		text := st.String()
+		if text == lastSent {
+			continue
+		}
+
+		slog.Debug("Executing update for output",
+			"update_type", pending.reason,
+			"output", outputName,
+			"text", text,
+		)
+
+		if err := entry.output.Send(st); err != nil {
+			slog.Error("Failed to send output update", "output", outputName, "error", err)
+			lastSent = "" // the destination may have processed the update anyway
+			mr.scheduleRetry(outputName, entry, pending)
+			continue
+		}
+		lastSent = text
 	}
 }
 
-// claim takes update from pending and formats it. It returns nil if there is nothing to send.
+// claim takes update from pending and formats it. It returns nil if the update was replaced
+// or is a retry of an item that ended.
 func (mr *MetadataRouter) claim(entry *outputEntry, update *outputUpdate) *StructuredText {
 	mr.mu.Lock()
 	defer mr.mu.Unlock()
@@ -478,11 +503,7 @@ func (mr *MetadataRouter) claim(entry *outputEntry, update *outputUpdate) *Struc
 	}
 
 	entry.currentInput = update.inputName
-	st := mr.transformMetadataForOutput(entry, update.metadata, update.inputName)
-	if st.String() == entry.lastSent {
-		return nil
-	}
-	return st
+	return mr.transformMetadataForOutput(entry, update.metadata, update.inputName)
 }
 
 // scheduleRetry queues a failed update again, unless a newer one is pending. The wait
@@ -491,7 +512,6 @@ func (mr *MetadataRouter) scheduleRetry(outputName string, entry *outputEntry, f
 	mr.mu.Lock()
 	defer mr.mu.Unlock()
 
-	entry.lastSent = "" // the destination may have processed the update anyway
 	if entry.pending != nil {
 		return
 	}
@@ -552,30 +572,4 @@ func (mr *MetadataRouter) transformMetadataForOutput(
 	}
 
 	return st
-}
-
-// executeUpdate sends changed text and records it once it is delivered. A failed send is
-// scheduled again.
-func (mr *MetadataRouter) executeUpdate(outputName string, entry *outputEntry, update *outputUpdate) {
-	st := mr.claim(entry, update)
-	if st == nil {
-		return
-	}
-	formattedText := st.String()
-
-	slog.Debug("Executing update for output",
-		"update_type", update.reason,
-		"output", outputName,
-		"text", formattedText,
-	)
-
-	if err := entry.output.Send(st); err != nil {
-		slog.Error("Failed to send output update", "output", outputName, "error", err)
-		mr.scheduleRetry(outputName, entry, update)
-		return
-	}
-
-	mr.mu.Lock()
-	entry.lastSent = formattedText
-	mr.mu.Unlock()
 }
