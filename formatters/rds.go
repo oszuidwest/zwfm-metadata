@@ -126,14 +126,9 @@ func cleanAffix(s string) string {
 
 // smartTruncate shortens artist and title to fit, preserving artist when possible.
 func smartTruncate(st *core.StructuredText) {
-	overhead := utf8.RuneCountInString(st.Prefix) + utf8.RuneCountInString(st.Suffix)
-	if st.Artist != "" && st.Title != "" {
-		overhead += utf8.RuneCountInString(st.Separator)
-	}
-
-	available := maxRDSLength - overhead
 	artistLen := utf8.RuneCountInString(st.Artist)
 	titleLen := utf8.RuneCountInString(st.Title)
+	available := maxRDSLength - (st.Len() - artistLen - titleLen)
 
 	const minTitleLen = 10
 	const ellipsis = "..."

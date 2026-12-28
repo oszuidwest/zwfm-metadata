@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -46,19 +47,17 @@ func NewURLOutput(name string, settings config.URLOutputConfig) (*URLOutput, err
 		return nil, err
 	}
 
-	var pathTmpl, queryTmpl *template.Template
-	if strings.Contains(settings.URL, "{{") {
-		path, query, hasQuery := strings.Cut(settings.URL, "?")
-		pathTmpl, err = parseURLTemplate("url path", path, url.PathEscape)
-		if err != nil {
-			return nil, err
-		}
-		if hasQuery {
-			queryTmpl, err = parseURLTemplate("url query", query, url.QueryEscape)
-			if err != nil {
-				return nil, err
-			}
-		}
+	path, query, hasQuery := strings.Cut(settings.URL, "?")
+	if hasQuery {
+		query = "?" + query
+	}
+	pathTmpl, err := parseURLTemplate("url path", path, url.PathEscape)
+	if err != nil {
+		return nil, err
+	}
+	queryTmpl, err := parseURLTemplate("url query", query, url.QueryEscape)
+	if err != nil {
+		return nil, err
 	}
 
 	return &URLOutput{
@@ -124,24 +123,13 @@ func appendURLEscape(node parse.Node) {
 }
 
 func (u *URLOutput) sendGETRequest(payload *UniversalMetadata) error {
-	requestURL := u.settings.URL
-
-	if u.pathTemplate != nil {
-		data := payload.ToTemplateData()
-		var b strings.Builder
-		if err := u.pathTemplate.Execute(&b, data); err != nil {
-			return fmt.Errorf("execute URL template: %w", err)
-		}
-		if u.queryTemplate != nil {
-			b.WriteByte('?')
-			if err := u.queryTemplate.Execute(&b, data); err != nil {
-				return fmt.Errorf("execute URL template: %w", err)
-			}
-		}
-		requestURL = b.String()
+	data := payload.ToTemplateData()
+	var requestURL strings.Builder
+	if err := errors.Join(u.pathTemplate.Execute(&requestURL, data), u.queryTemplate.Execute(&requestURL, data)); err != nil {
+		return fmt.Errorf("execute URL template: %w", err)
 	}
 
-	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, requestURL, http.NoBody)
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, requestURL.String(), http.NoBody)
 	if err != nil {
 		return fmt.Errorf("create GET request: %w", err)
 	}

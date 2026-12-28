@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"strings"
 	"sync/atomic"
-	"time"
 
 	"zwfm-metadata/config"
 	"zwfm-metadata/core"
@@ -160,34 +159,16 @@ func jsonResponse(data any) (httpResponse, error) {
 	return httpResponse{data: encoded, contentType: "application/json"}, nil
 }
 
-func xmlText(s string) string {
-	var b strings.Builder
-	_ = xml.EscapeText(&b, []byte(s))
-	return b.String()
-}
-
+// buildXMLString writes the template data as XML. Its keys are the element names.
 func buildXMLString(metadata *UniversalMetadata) string {
-	expiresAt := ""
-	if metadata.ExpiresAt != nil {
-		expiresAt = metadata.ExpiresAt.Format(time.RFC3339)
+	data := metadata.ToTemplateData()
+	var b strings.Builder
+	b.WriteString(xml.Header + "<metadata>\n")
+	for _, key := range []string{"formatted_metadata", "songID", "title", "artist", "duration", "updated_at", "expires_at"} {
+		fmt.Fprintf(&b, "    <%s>", key)
+		_ = xml.EscapeText(&b, []byte(data[key].(string)))
+		fmt.Fprintf(&b, "</%s>\n", key)
 	}
-
-	return fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
-<metadata>
-    <formatted_metadata>%s</formatted_metadata>
-    <songID>%s</songID>
-    <title>%s</title>
-    <artist>%s</artist>
-    <duration>%s</duration>
-    <updated_at>%s</updated_at>
-    <expires_at>%s</expires_at>
-</metadata>`,
-		xmlText(metadata.FormattedMetadata),
-		xmlText(metadata.SongID),
-		xmlText(metadata.Title),
-		xmlText(metadata.Artist),
-		xmlText(metadata.Duration),
-		metadata.UpdatedAt.Format(time.RFC3339),
-		expiresAt,
-	)
+	b.WriteString("</metadata>")
+	return b.String()
 }
