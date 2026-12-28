@@ -147,11 +147,6 @@ func (u *URLOutput) sendPOSTRequest(payload *UniversalMetadata) error {
 		return fmt.Errorf("marshal payload: %w", err)
 	}
 
-	slog.Debug("Sending POST request",
-		"output", u.GetName(),
-		"payload", string(jsonData),
-	)
-
 	req, err := http.NewRequestWithContext(
 		context.Background(), http.MethodPost, u.settings.URL, bytes.NewReader(jsonData),
 	)
